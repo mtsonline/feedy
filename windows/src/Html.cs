@@ -411,7 +411,7 @@ namespace Feedy
                     cache.Remove(a.Id);
                     order.Remove(a.Id);
                 }
-                t = LoadAsync(a.Link, a.Content, a.Description);
+                t = Api != null ? LoadRemoteAsync(a.Id, a.Link, a.Description) : LoadAsync(a.Link, a.Content, a.Description);
                 cache[a.Id] = t;
                 order.AddLast(a.Id);
                 while (order.Count > Capacity)
@@ -430,6 +430,33 @@ namespace Feedy
             b.Html = Sanitizer.Sanitize(src ?? "", baseUri);
             if (!Sanitizer.HasVisibleContent(b.Html)) b.Html = "<p lang=\"de\">Kein Inhalt verfügbar.</p>";
             b.Note = reason;
+            return b;
+        }
+
+        /// <summary>Gesetzt im API-Betrieb: dann lädt und bereinigt der Server den Volltext.</summary>
+        public ApiClient Api;
+
+        private async Task<LoadedBody> LoadRemoteAsync(string id, string link, string description)
+        {
+            Uri uri = Urls.ParseHttp(link);
+            ApiClient api = Api;
+            ApiResult r = await Task.Run(delegate { return api.Send("GET", "/articles/" + Uri.EscapeDataString(id), null, null, 40); }).ConfigureAwait(false);
+            object o;
+            Dictionary<string, object> body = r.Ok && r.Json != null && r.Json.TryGetValue("body", out o) ? o as Dictionary<string, object> : null;
+            if (body == null)
+                return Fallback("", description, uri, "Der Artikel konnte nicht vom Feedy-Server geladen werden. Angezeigt wird die Beschreibung aus dem Feed.");
+            LoadedBody b = new LoadedBody();
+            // Auch dem eigenen Server wird nicht blind vertraut: das HTML läuft noch einmal durch die Bereinigung.
+            b.Html = Sanitizer.Sanitize(Json.Str(body, "html"), uri);
+            b.FullText = Json.Bool(body, "fullText", false);
+            string detail = Json.Str(body, "detail");
+            switch (Json.Str(body, "note"))
+            {
+                case "note.failed": b.Note = "Der Volltext konnte nicht geladen werden" + (detail.Length > 0 ? " (" + detail + ")" : "") + ". Angezeigt wird der Inhalt aus dem Feed."; break;
+                case "note.nolink": b.Note = "Der Artikel hat keine gültige Webadresse. Angezeigt wird der Inhalt aus dem Feed."; break;
+                case "note.notext": b.Note = "Aus der Webseite konnte kein Text gelesen werden. Angezeigt wird der Inhalt aus dem Feed."; break;
+            }
+            if (!Sanitizer.HasVisibleContent(b.Html)) b.Html = "<p lang=\"de\">Kein Inhalt verfügbar.</p>";
             return b;
         }
 

@@ -47,11 +47,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mono-devel libmono-system-windows-forms4.0-cil libmono-system-net-http4.0-cil redis-server xvfb
           sudo systemctl stop redis-server || true
-      - name: 75 Tests (echtes Redis, lokaler Webserver, Oberfläche)
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: 79 Tests (echtes Redis, lokaler Webserver, Oberfläche, API-Betrieb gegen den Feedy-Server)
         run: |
           cd windows
           ./run-tests.sh --bench | tee /tmp/tests.txt
           grep -q "0 fehlgeschlagen" /tmp/tests.txt
+          ! grep -q "bersprungen: FEEDY_TEST_API" /tmp/tests.txt
 
   windows-build:
     name: Windows-Version – Bau mit csc.exe

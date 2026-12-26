@@ -12,7 +12,7 @@ Es gibt zwei Programme, die dieselben Daten nutzen:
 | Ordner | [`windows/`](windows/) | `cmd/`, `internal/`, `web/` |
 | Für | Windows 10 und 11, läuft im Infobereich | jedes Gerät mit Browser, als App installierbar (Android, iOS, Desktop) |
 | Bedienung | nur Tastatur, optimiert für NVDA und JAWS | Tastatur, Screenreader, Touch; WCAG 2.2 AA |
-| Daten | direkt aus Redis | über die API des Servers, der mit Redis spricht |
+| Daten | direkt aus Redis **oder** über die API des Servers (nur Port 443 nötig) | über die API des Servers, der mit Redis spricht |
 | Mitteilungen | – | pro Feed einschaltbar (Web Push), auch bei geschlossener App |
 | Sprache | Deutsch | Deutsch und Englisch |
 
@@ -91,6 +91,9 @@ Beschreibung mit Beispielen: [docs/api.md](docs/api.md).
 
 Anleitung, Tasten und Einstellungen: [windows/LIESMICH.md](windows/LIESMICH.md).
 
+Sie arbeitet wahlweise direkt mit Redis oder über die API des Servers; dann genügt HTTPS auf Port 443
+(siehe „Zwei Betriebsarten“ in der Anleitung).
+
 Kurz: Ordner `windows` herunterladen, `build.cmd` starten (nutzt den in Windows eingebauten Compiler,
 es muss nichts installiert werden), `Feedy.exe` starten. Fertige Programme liegen unter
 [Releases](https://github.com/mtsonline/feedy/releases).
@@ -106,7 +109,7 @@ es muss nichts installiert werden), `Feedy.exe` starten. Fertige Programme liege
 
 ```bash
 scripts/precheck.sh          # gofmt, go vet, Go-Tests mit echtem Redis, Browser-Tests mit axe
-cd windows && ./run-tests.sh # 75 Tests der Windows-Version (Mono, echtes Redis)
+cd windows && ./run-tests.sh # 79 Tests der Windows-Version (Mono, echtes Redis, API-Betrieb gegen den Server)
 ```
 
 Jeder Stand auf `main` läuft durch die [CI](.github/workflows/ci.yml): Server-Tests, Browser-Tests,

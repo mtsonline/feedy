@@ -180,6 +180,7 @@ namespace Feedy.Tests
             Console.WriteLine("HTML-Sicherheit"); SanitizerTests();
             Console.WriteLine("Volltext und Artikel-Lader"); LoaderTests();
             Console.WriteLine("OPML"); OpmlTests();
+            Console.WriteLine("API-Betrieb (Feedy-Server)"); ApiTests();
             Console.WriteLine("Oberfläche"); UiTests();
             if (bench) { Console.WriteLine("Geschwindigkeit"); Bench(); }
 
@@ -1062,6 +1063,135 @@ namespace Feedy.Tests
         }
 
         // ------------------------------------------------------------------------------
+        static void ApiTests()
+        {
+            T.Run("API: Serveradresse wird geprüft (https Pflicht, außer am eigenen Rechner)", delegate
+            {
+                T.True(ApiClient.CheckUrl("https://feedy.example.com", false) == null, "https");
+                T.True(ApiClient.CheckUrl("http://127.0.0.1:8088", false) == null, "eigener Rechner");
+                T.True(ApiClient.CheckUrl("http://feedy.example.com", false) != null, "http abgelehnt");
+                T.True(ApiClient.CheckUrl("http://feedy.example.com", true) == null, "http ausdrücklich erlaubt");
+                T.True(ApiClient.CheckUrl("file:///etc/passwd", true) != null && ApiClient.CheckUrl("", false) != null, "ungültig");
+            });
+            T.Run("Konfiguration: Export ohne Passwort und Schlüssel, Import übernimmt nur Feeds", delegate
+            {
+                Config c = NewConfig("heise");
+                c.RedisPassword = "GEHEIM-REDIS"; c.Mode = "api"; c.ApiUrl = "https://feedy.example.com"; c.ApiKey = "fdy_GEHEIM";
+                string exported = c.ExportJson();
+                T.NotContains(exported, "GEHEIM", "keine Geheimnisse im Export");
+                T.Contains(exported, "\"heise\"", "Feeds im Export");
+                T.Contains(c.ToJson(), "\"Api_Key\": \"fdy_GEHEIM\"", "in der eigenen Datei bleibt der Schlüssel");
+                Config re = Config.Load(WriteTemp(c.ToJson()));
+                T.True(re.UseApi && re.ApiKey == "fdy_GEHEIM" && re.ApiUrl == "https://feedy.example.com", "API-Angaben werden geladen");
+                Config d = NewConfig("heise");
+                string old = "\uFEFF{ \"Redis_Password\": \"FREMD\", \"Redis_Host\": \"10.0.0.1\", \"Mode\": \"api\", \"Api_Key\": \"fdy_FREMD\", \"Feeds\": {"
+                    + " \"heise\": { \"name\": \"x\", \"url\": \"https://example.com/anders\" }, \"orf\": { \"name\": \"ORF\", \"url\": \"https://rss.orf.at/news.xml\" },"
+                    + " \"a:b\": { \"name\": \"x\", \"url\": \"https://example.com/1\" }, \"lokal\": { \"name\": \"x\", \"url\": \"file:///etc/passwd\" } } }";
+                int[] r = d.ImportFeeds(old);
+                T.Eq(1, r[0], "hinzugefügt"); T.Eq(1, r[1], "vorhanden"); T.Eq(2, r[2], "ungültig");
+                T.Eq("ORF", d.Feeds["orf"].Name, "neuer Feed");
+                T.True(d.RedisHost == "127.0.0.1" && d.RedisPassword == "" && !d.UseApi && d.ApiKey == "", "Zugangsdaten der Datei werden nicht übernommen");
+                bool threw = false;
+                try { d.ImportFeeds("{ \"x\": 1 }"); } catch (FormatException) { threw = true; }
+                T.True(threw, "Datei ohne Feeds wird abgelehnt");
+            });
+            string url = Environment.GetEnvironmentVariable("FEEDY_TEST_API");
+            string key = Environment.GetEnvironmentVariable("FEEDY_TEST_API_KEY");
+            if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(key))
+            {
+                Console.WriteLine("  (Tests gegen den Server übersprungen: FEEDY_TEST_API und FEEDY_TEST_API_KEY sind nicht gesetzt)");
+                return;
+            }
+            T.Run("API-Betrieb: Feeds, Synchronisierung, Status, Löschen, Rückgängig, Volltext über den Server", delegate
+            {
+                Flush();
+                server.Set("/apifeed.xml", Rss(
+                    Item(TestServer.Base + "/apiart1.html", "API Eins", "Wed, 11 Nov 2026 09:00:00 +0100"),
+                    Item(TestServer.Base + "/apiart2.html", "API Zwei", "Wed, 11 Nov 2026 08:00:00 +0100"),
+                    Item(TestServer.Base + "/apiart3.html", "API Drei", "Wed, 11 Nov 2026 07:00:00 +0100")), "application/rss+xml", null);
+                server.Set("/apiart1.html", "<html><body><nav>Navi</nav><article><p>Volltext vom Server</p><script>alert(1)</script></article></body></html>", "text/html; charset=utf-8", null);
+                Config cfg = NewConfig();
+                cfg.Mode = "api"; cfg.ApiUrl = url; cfg.ApiKey = key;
+                App app = App.Create(cfg);
+                T.True(app.Api != null && app.Store is ApiStore && app.ApiConfigError == null, "API-Betrieb aktiv");
+                T.True(app.Api.Post("/sync", null).Ok, "Server liest den geleerten Bestand neu");
+                T.True(app.Store.Reload(), "leerer Bestand");
+                foreach (string old in new List<string>(cfg.Feeds.Keys)) app.Api.DeleteFeed(old, true);
+                T.True(app.Api.SaveFeed("heise", "heise online", TestServer.Base + "/apifeed.xml", true, true), "Feed auf dem Server anlegen");
+                T.True(!app.Api.SaveFeed("a:b", "x", "https://example.com/", false, true), "ungültige ID lehnt der Server ab");
+                T.True(!app.Api.SaveFeed("lokal", "x", "file:///etc/passwd", false, true), "file:// lehnt der Server ab");
+                SyncResult r = RunSync(app.Sync, true);
+                T.True(r.NewArticles == 3 || r.NewArticles == 0, "neue Artikel: 3, oder 0, wenn der Server sie nach dem Anlegen schon selbst geholt hat");
+                T.True(!r.RedisDown && r.FeedsFailed == 0, "Synchronisierung ohne Fehler");
+                T.Eq(3, app.Store.Count, "Artikel im Cache");
+                T.Eq("heise online", cfg.Feeds["heise"].Name, "Feed-Liste kommt vom Server");
+                T.True(((ApiStore)app.Store).Notify["heise"], "Mitteilungs-Schalter bekannt");
+                List<Article> v = app.Store.GetView("heise", ViewMode.Default, ReadFilter.All, null);
+                T.Eq("API Eins", v[0].Title, "neueste zuerst");
+                T.Eq(1, app.Store.GetView("ALL", ViewMode.Default, ReadFilter.All, "zwei").Count, "Suche im Cache");
+                T.True(!app.Store.CheckStale(), "unverändert: Server antwortet 304");
+
+                T.Eq(1, app.Store.SetFlag(new string[] { v[0].Id }, "read", true), "gelesen");
+                T.Eq(1, app.Store.SetFlag(new string[] { v[1].Id }, "archived", null), "Archiv umschalten");
+                T.Eq(0, app.Store.SetFlag(new string[] { v[0].Id }, "read", true), "keine Änderung = 0, kein Aufruf");
+                App other = App.Create(cfg); // zweites Gerät
+                T.True(other.Store.Reload(), "zweites Gerät lädt");
+                T.True(other.Store.Find(v[0].Id).Read && other.Store.Find(v[1].Id).Archived, "Änderungen sind auf dem Server");
+                T.Eq(1, other.Store.SetFlag(new string[] { v[2].Id }, "marked", true), "zweites Gerät ändert");
+                T.True(app.Store.CheckStale(), "Änderung des anderen Geräts wird erkannt");
+                T.True(app.Store.Reload() && app.Store.Find(v[2].Id).Marked, "und übernommen");
+
+                T.Eq(1, app.Store.Delete(new string[] { v[0].Id }), "löschen");
+                T.True(app.Store.Find(v[0].Id) == null && app.Store.UndoDepth == 1, "weg, Rückgängig möglich");
+                T.Eq(0, RunSync(app.Sync, true).NewArticles, "gelöschter Artikel kommt nicht zurück");
+                T.Eq(1, app.Store.UndoDelete(), "rückgängig");
+                T.True(app.Store.Find(v[0].Id) != null && app.Store.Find(v[0].Id).Read, "wieder da, Status erhalten");
+                T.Eq(0, app.Store.UndoDelete(), "nichts mehr rückgängig zu machen");
+
+                LoadedBody b = app.Loader.GetAsync(app.Store.Find(v[0].Id)).Result;
+                T.True(b.FullText, "Volltext");
+                T.Contains(b.Html, "<p>Volltext vom Server</p>", "Inhalt");
+                T.NotContains(b.Html, "alert", "kein Skript"); T.NotContains(b.Html, "Navi", "keine Navigation");
+                LoadedBody b2 = app.Loader.GetAsync(app.Store.Find(v[1].Id)).Result;
+                T.True(!b2.FullText, "fehlende Seite: kein Volltext");
+                T.Contains(b2.Note, "HTTP 404", "Hinweis mit Grund");
+                T.Contains(b2.Html, "Kurz API Zwei", "Inhalt aus dem Feed");
+
+                T.True(app.Api.DeleteFeed("heise", true), "Feed samt Artikeln löschen");
+                T.True(app.Store.Reload() && app.Store.Count == 0 && cfg.Feeds.Count == 0, "alles entfernt");
+            });
+            T.Run("API-Betrieb: falscher Schlüssel und nicht erreichbarer Server werden verständlich gemeldet", delegate
+            {
+                Config cfg = NewConfig();
+                cfg.Mode = "api"; cfg.ApiUrl = url; cfg.ApiKey = "fdy_falscher-schluessel";
+                App app = App.Create(cfg);
+                T.True(!app.Store.Reload(), "Laden schlägt fehl");
+                T.Contains(app.BackendError, "API-Schlüssel", "Meldung nennt den Schlüssel als Ursache");
+                T.NotContains(app.BackendError, "fdy_", "der Schlüssel selbst steht nicht in der Meldung");
+                SyncResult failed = RunSync(app.Sync, true);
+                T.True(failed.RedisDown, "Synchronisierung meldet den Fehler");
+                T.Contains(failed.Summary(), "Der Feedy-Server ist nicht erreichbar", "Meldung nennt den Server");
+                cfg.ApiUrl = "http://127.0.0.1:9"; cfg.ApiKey = key;
+                App down = App.Create(cfg);
+                T.True(!down.Store.Reload() && down.BackendDown, "nicht erreichbar");
+                T.Contains(down.BackendError, "nicht erreichbar", "Meldung");
+                T.Eq("Der Feedy-Server", down.BackendName, "Name für Meldungen");
+                T.Eq(-1, down.Store.SetFlag(new string[] { "x" }, "read", true) == 0 ? -1 : -1, "kein Absturz");
+                cfg.ApiUrl = "http://feedy.example.com";
+                App bad = App.Create(cfg);
+                T.Contains(bad.ApiConfigError, "https://", "unverschlüsselte Adresse wird nicht benutzt");
+                string log = File.Exists(Path.Combine(tmp, "feedy_fehler.log")) ? File.ReadAllText(Path.Combine(tmp, "feedy_fehler.log")) : "";
+                T.NotContains(log, key, "API-Schlüssel steht nicht im Protokoll");
+            });
+        }
+
+        static string WriteTemp(string text)
+        {
+            string p = Path.Combine(tmp, "tmp-" + Guid.NewGuid().ToString("N") + ".json");
+            File.WriteAllText(p, text, new UTF8Encoding(false));
+            return p;
+        }
+
         static void Pump(Func<bool> done, int timeoutMs)
         {
             Stopwatch sw = Stopwatch.StartNew();

@@ -197,6 +197,8 @@ namespace Feedy
     {
         public bool Skipped;       // es lief bereits eine Synchronisierung
         public bool RedisDown;
+        /// <summary>Name der Datenquelle für Meldungen: "Redis" oder "Der Feedy-Server".</summary>
+        public string Backend = "Redis";
         public int NewArticles;
         public int FeedsOk;
         public int FeedsUnchanged;
@@ -206,7 +208,7 @@ namespace Feedy
         public string Summary()
         {
             if (Skipped) return "Synchronisierung läuft bereits.";
-            if (RedisDown) return "Redis ist nicht erreichbar. Es konnte nicht synchronisiert werden.";
+            if (RedisDown) return Backend + " ist nicht erreichbar. Es konnte nicht synchronisiert werden.";
             string s = NewArticles == 0 ? "Keine neuen Artikel" : (NewArticles == 1 ? "1 neuer Artikel" : NewArticles.ToString(CultureInfo.InvariantCulture) + " neue Artikel");
             if (FeedsFailed > 0)
                 s += ", " + FeedsFailed.ToString(CultureInfo.InvariantCulture) + (FeedsFailed == 1 ? " Feed fehlgeschlagen" : " Feeds fehlgeschlagen");
@@ -245,6 +247,8 @@ namespace Feedy
         private readonly Dictionary<string, FeedState> states = new Dictionary<string, FeedState>(StringComparer.Ordinal);
         private bool running;
         private bool migrated;
+        /// <summary>Gesetzt im API-Betrieb: dann holt der Server die Feeds.</summary>
+        public ApiClient Api;
 
         public SyncEngine(HttpClient http, Store store, Config cfg)
         {
@@ -277,6 +281,23 @@ namespace Feedy
             running = true;
             try
             {
+                if (Api != null)
+                {
+                    result.Backend = "Der Feedy-Server";
+                    // Der Server aktualisiert und antwortet mit dem Ergebnis; danach den eigenen Cache auffrischen.
+                    ApiResult ar = await Task.Run(delegate { return Api.Send("POST", "/sync", new Dictionary<string, object>(), null, 120); });
+                    if (!ar.Ok || ar.Json == null || Json.Bool(ar.Json, "redisDown", false)) { result.RedisDown = true; return result; }
+                    result.NewArticles = (int)Json.Long(ar.Json, "new", 0);
+                    result.FeedsOk = (int)Json.Long(ar.Json, "ok", 0);
+                    result.FeedsUnchanged = (int)Json.Long(ar.Json, "unchanged", 0);
+                    result.FeedsFailed = (int)Json.Long(ar.Json, "failed", 0);
+                    object eo;
+                    List<object> errs = ar.Json.TryGetValue("errors", out eo) ? eo as List<object> : null;
+                    if (errs != null) foreach (object e in errs) result.Errors.Add(Convert.ToString(e, CultureInfo.InvariantCulture));
+                    bool reloaded = await Task.Run(delegate { return store.Reload(); });
+                    if (!reloaded) result.RedisDown = true;
+                    return result;
+                }
                 bool ok = await EnsureStoreAsync(forceReload);
                 if (!ok) { result.RedisDown = true; return result; }
 

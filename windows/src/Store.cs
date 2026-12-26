@@ -119,7 +119,7 @@ namespace Feedy
     /// keinen einzigen Redis-Zugriff. Jede Änderung wird sofort in einem Rutsch nach Redis geschrieben.
     /// Fremde Änderungen (anderes Gerät/Programm) werden über einen Zähler und Größenvergleich erkannt.
     /// </summary>
-    public sealed class Store
+    public class Store
     {
         public const string RevKey = "feedy:rev";
         public const string DeletedKey = "deleted_articles";
@@ -127,14 +127,14 @@ namespace Feedy
         private const string CleanupScript =
             "if redis.call('HLEN',KEYS[1])==0 then return redis.call('LREM',KEYS[2],0,KEYS[1]) end return 0";
 
-        private readonly object gate = new object();
+        protected readonly object gate = new object();
         private readonly RedisClient redis;
-        private readonly Config cfg;
+        protected readonly Config cfg;
 
-        private Dictionary<string, Article> articles = new Dictionary<string, Article>(StringComparer.Ordinal);
+        protected Dictionary<string, Article> articles = new Dictionary<string, Article>(StringComparer.Ordinal);
         private Dictionary<string, List<string>> chunks = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         private Dictionary<string, int> chunkCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        private HashSet<string> deleted = new HashSet<string>(StringComparer.Ordinal);
+        protected HashSet<string> deleted = new HashSet<string>(StringComparer.Ordinal);
         private long deletedCard;
         private long knownRev;
         private int writeStamp;
@@ -155,8 +155,8 @@ namespace Feedy
         }
 
         public int Count { get { lock (gate) { return articles.Count; } } }
-        public int UndoDepth { get { lock (gate) { return undo.Count; } } }
-        public bool IsStale { get { lock (gate) { return stale; } } }
+        public virtual int UndoDepth { get { lock (gate) { return undo.Count; } } }
+        public virtual bool IsStale { get { lock (gate) { return stale; } } }
 
         private static string ListKey(string baseId) { return "feed:" + baseId + ":chunks"; }
         private static string SeqKey(string baseId) { return "feed:" + baseId + ":chunkseq"; }
@@ -314,7 +314,7 @@ namespace Feedy
         }
 
         /// <summary>Bestand (neu) laden. Liefert false, wenn Redis nicht erreichbar ist.</summary>
-        public bool Reload()
+        public virtual bool Reload()
         {
             for (int attempt = 0; attempt < 3; attempt++)
             {
@@ -332,7 +332,7 @@ namespace Feedy
         /// <summary>
         /// Günstige Prüfung (ein Rundlauf, wenige Bytes), ob jemand anderes Redis verändert hat.
         /// </summary>
-        public bool CheckStale()
+        public virtual bool CheckStale()
         {
             List<string> bases = new List<string>();
             List<int> listCounts = new List<int>();
@@ -416,7 +416,7 @@ namespace Feedy
         }
 
         /// <summary>Fügt neue Artikel hinzu. Liefert die Anzahl oder -1 bei Redis-Fehler.</summary>
-        public int AddArticles(IList<Article> items)
+        public virtual int AddArticles(IList<Article> items)
         {
             if (items == null || items.Count == 0) return 0;
             lock (gate)
@@ -471,7 +471,7 @@ namespace Feedy
         /// Setzt ein Statusfeld ("archived", "marked", "read"). value == null schaltet um.
         /// Liefert die Anzahl geänderter Artikel oder -1 bei Redis-Fehler.
         /// </summary>
-        public int SetFlag(IList<string> ids, string flag, bool? value)
+        public virtual int SetFlag(IList<string> ids, string flag, bool? value)
         {
             lock (gate)
             {
@@ -508,7 +508,7 @@ namespace Feedy
             }
         }
 
-        private static bool GetFlag(Article a, string flag)
+        protected static bool GetFlag(Article a, string flag)
         {
             switch (flag)
             {
@@ -519,7 +519,7 @@ namespace Feedy
             }
         }
 
-        private static void PutFlag(Article a, string flag, bool v)
+        protected static void PutFlag(Article a, string flag, bool v)
         {
             switch (flag)
             {
@@ -531,7 +531,7 @@ namespace Feedy
         }
 
         /// <summary>Löscht Artikel und trägt sie in die Löschliste ein. Liefert Anzahl oder -1 bei Redis-Fehler.</summary>
-        public int Delete(IList<string> ids)
+        public virtual int Delete(IList<string> ids)
         {
             lock (gate)
             {
@@ -600,7 +600,7 @@ namespace Feedy
         }
 
         /// <summary>Macht den letzten Löschvorgang rückgängig. Liefert Anzahl, 0 wenn nichts da ist, -1 bei Redis-Fehler.</summary>
-        public int UndoDelete()
+        public virtual int UndoDelete()
         {
             lock (gate)
             {
@@ -623,7 +623,7 @@ namespace Feedy
         }
 
         /// <summary>Entfernt alle gespeicherten Artikel eines Feeds aus Redis.</summary>
-        public bool PurgeFeed(string baseId)
+        public virtual bool PurgeFeed(string baseId)
         {
             lock (gate)
             {
@@ -737,7 +737,7 @@ namespace Feedy
         /// Einmalige Umstellung alter Redis-Strukturen auf Chunks mit Präfix-IDs
         /// (entspricht der bisherigen Migration des PowerShell-Skripts).
         /// </summary>
-        public bool Migrate()
+        public virtual bool Migrate()
         {
             object exists = redis.Command("EXISTS", MigrationKey);
             if (exists == null) return false;

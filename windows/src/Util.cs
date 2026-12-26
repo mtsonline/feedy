@@ -392,6 +392,13 @@ namespace Feedy
         /// <summary>Bilder in Artikeln aus dem Netz laden (Standard: aus, es wird der Alternativtext gezeigt).</summary>
         public bool Images = false;
         /// <summary>Tasten in der Artikelansicht für "nächster" und "voriger" Artikel (mehrere mit Komma getrennt).</summary>
+        /// <summary>"redis" (direkt) oder "api" (über den Feedy-Server, nur https/Port 443 nötig).</summary>
+        public string Mode = "redis";
+        public string ApiUrl = "";
+        /// <summary>API-Schlüssel des Servers; liegt wie das Redis-Passwort im Klartext in der Datei.</summary>
+        public string ApiKey = "";
+        public bool ApiAllowHttp = false;
+        public bool UseApi { get { return string.Equals(Mode, "api", StringComparison.OrdinalIgnoreCase) && ApiUrl.Trim().Length > 0; } }
         public string KeyNextArticle = DefaultKeyNext;
         public string KeyPrevArticle = DefaultKeyPrev;
         // Bewusst mit Strg: Die einfachen Bild-Tasten blättern im Lesemodus der Screenreader im Text.
@@ -408,7 +415,7 @@ namespace Feedy
 
         private static readonly string[] KnownKeys = {
             "Hotkey_Modifier", "Hotkey_Key", "Redis_Host", "Redis_Port", "Redis_Password",
-            "Feeds", "Focus", "ReadFilter", "Prefetch", "Announce", "Debug", "SyncMinutes", "Images", "Key_NextArticle", "Key_PrevArticle"
+            "Feeds", "Focus", "ReadFilter", "Prefetch", "Announce", "Debug", "SyncMinutes", "Images", "Key_NextArticle", "Key_PrevArticle", "Mode", "Api_Url", "Api_Key", "Api_AllowHttp"
         };
 
         public string EffectivePassword
@@ -525,6 +532,11 @@ namespace Feedy
                 c.Announce = Json.Bool(d, "Announce", true);
                 c.Debug = Json.Bool(d, "Debug", false);
                 c.Images = Json.Bool(d, "Images", false);
+                string mode = Json.Str(d, "Mode").Trim().ToLowerInvariant();
+                c.Mode = mode == "api" ? "api" : "redis";
+                c.ApiUrl = Json.Str(d, "Api_Url").Trim();
+                c.ApiKey = Json.Str(d, "Api_Key").Trim();
+                c.ApiAllowHttp = Json.Bool(d, "Api_AllowHttp", false);
                 string kn = Json.Str(d, "Key_NextArticle");
                 if (kn.Trim().Length > 0 && kn.Trim() != FormerDefaultKeyNext) c.KeyNextArticle = kn;
                 string kp = Json.Str(d, "Key_PrevArticle");
@@ -572,6 +584,10 @@ namespace Feedy
             root["Redis_Host"] = RedisHost;
             root["Redis_Port"] = (long)RedisPort;
             root["Redis_Password"] = RedisPassword;
+            root["Mode"] = Mode;
+            root["Api_Url"] = ApiUrl;
+            root["Api_Key"] = ApiKey;
+            if (ApiAllowHttp) root["Api_AllowHttp"] = true;
             root["SyncMinutes"] = (long)SyncMinutes;
             root["ReadFilter"] = ReadFilter == ReadFilter.Unread ? "unread" : (ReadFilter == ReadFilter.Read ? "read" : "all");
             root["Prefetch"] = Prefetch;
@@ -585,6 +601,49 @@ namespace Feedy
             foreach (KeyValuePair<string, object> kv in Extra)
                 if (!root.ContainsKey(kv.Key)) root[kv.Key] = kv.Value;
             return Json.Write(root, true);
+        }
+
+        /// <summary>
+        /// Konfiguration zum Weitergeben: Feeds und Einstellungen, aber ohne Redis-Passwort und ohne API-Schlüssel.
+        /// Das Format versteht auch der Feedy-Server ("Konfiguration importieren").
+        /// </summary>
+        public string ExportJson()
+        {
+            Config c = new Config();
+            c.HotkeyModifier = HotkeyModifier; c.HotkeyKey = HotkeyKey;
+            c.RedisHost = RedisHost; c.RedisPort = RedisPort; c.RedisPassword = "";
+            c.Mode = Mode; c.ApiUrl = ApiUrl; c.ApiKey = "";
+            c.Feeds = Feeds; c.ReadFilter = ReadFilter; c.Prefetch = Prefetch; c.Announce = Announce; c.Images = Images;
+            c.SyncMinutes = SyncMinutes; c.KeyNextArticle = KeyNextArticle; c.KeyPrevArticle = KeyPrevArticle;
+            return c.ToJson();
+        }
+
+        /// <summary>
+        /// Übernimmt Feeds aus einer Konfigurationsdatei (config.json, config_ps.json oder Export des Servers).
+        /// Vorhandene IDs und Adressen bleiben unberührt; Zugangsdaten der Datei werden nicht übernommen.
+        /// Liefert {hinzugefügt, schon vorhanden, ungültig}; wirft FormatException bei ungültiger Datei.
+        /// </summary>
+        public int[] ImportFeeds(string json)
+        {
+            Dictionary<string, object> d = Json.ParseObject(json);
+            object o;
+            Dictionary<string, object> feeds = d != null && d.TryGetValue("Feeds", out o) ? o as Dictionary<string, object> : null;
+            if (feeds == null) throw new FormatException("Die Datei enthält keine Feeds.");
+            int[] result = new int[3];
+            HashSet<string> urls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (FeedDef f in Feeds.Values) urls.Add(f.Url.Trim());
+            foreach (KeyValuePair<string, object> kv in feeds)
+            {
+                Dictionary<string, object> f = kv.Value as Dictionary<string, object>;
+                string url = Json.Str(f, "url").Trim();
+                if (!IsValidFeedId(kv.Key) || Urls.ParseHttp(url) == null) { result[2]++; continue; }
+                if (Feeds.ContainsKey(kv.Key) || urls.Contains(url)) { result[1]++; continue; }
+                string name = Json.Str(f, "name").Trim();
+                Feeds[kv.Key] = new FeedDef(name.Length > 0 ? name : kv.Key, url);
+                urls.Add(url);
+                result[0]++;
+            }
+            return result;
         }
 
         /// <summary>Atomar speichern: erst in eine temporäre Datei, dann ersetzen.</summary>

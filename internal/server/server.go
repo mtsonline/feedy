@@ -930,7 +930,15 @@ func (s *Server) hSync(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 90*time.Second)
 	defer cancel()
 	res := e.Run(ctx, true)
-	s.notify(ctx, res)
+	if res.Skipped {
+		// a run is in progress (e.g. right after a feed was added): wait for it and report its result
+		for e.Running() && ctx.Err() == nil {
+			time.Sleep(50 * time.Millisecond)
+		}
+		res = e.Last()
+	} else {
+		s.notify(ctx, res)
+	}
 	writeJSON(w, http.StatusOK, res)
 	return nil
 }

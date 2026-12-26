@@ -18,6 +18,45 @@ Die alte Datei bleibt unverändert liegen. Die Artikel in Redis bleiben, wie sie
 Autostart: Verknüpfung zu `Feedy.exe` in den Ordner legen, der sich mit
 Windows+R und `shell:startup` öffnet.
 
+## Zwei Betriebsarten
+
+**Direkt mit Redis** (Standard, wie bisher): Feedy holt die Feeds selbst und spricht direkt mit Redis.
+Dafür muss der Redis-Port vom Rechner aus erreichbar sein.
+
+**Über den Feedy-Server** (`"Mode": "api"`): Feedy spricht nur per HTTPS (Port 443) mit dem
+[Feedy-Server](../README.md#server-mit-web-app). Der Server holt die Feeds, lädt die Volltexte und spricht
+mit Redis. Das hilft überall dort, wo nur Port 443 offen ist. In `config.json`:
+
+```json
+"Mode": "api",
+"Api_Url": "https://feedy.example.com",
+"Api_Key": "fdy_…"
+```
+
+Den Schlüssel legst du in der Web-App unter Einstellungen > API-Schlüssel an, oder am Server mit
+`docker compose exec app /feedy key "Windows-PC"`. Er liegt wie das Redis-Passwort im Klartext in
+`config.json`; das Redis-Passwort selbst braucht dieser Rechner dann nicht mehr.
+
+Im API-Betrieb liegt die Feed-Liste auf dem Server. Hinzufügen, Bearbeiten und Löschen von Feeds
+wirken dort und gelten damit auch für die Web-App. Die Bedienung ist in beiden Betriebsarten gleich.
+Jede Aktion ist dann ein Aufruf beim Server; bei langsamer Verbindung reagiert Feedy entsprechend etwas später.
+
+Eine unverschlüsselte Adresse (`http://`) nimmt Feedy nur für den eigenen Rechner an, sonst nur mit
+`"Api_AllowHttp": true`.
+
+## Konfiguration übertragen
+
+Im Menü (Pfeil links in der Feed-Liste):
+
+- **Konfiguration exportieren** schreibt Feeds und Einstellungen in eine Datei, ohne Redis-Passwort und
+  ohne API-Schlüssel. Diese Datei versteht auch die Web-App (Einstellungen > Daten übertragen).
+- **Konfiguration importieren** übernimmt die Feeds aus einer `config.json`, einer alten `config_ps.json`
+  oder dem Export der Web-App. Vorhandene Feeds bleiben unberührt, Zugangsdaten aus der Datei werden
+  nicht übernommen. Die Feeds behalten ihre IDs, deshalb bleiben die Artikel dieselben.
+
+Umstieg auf den Server in drei Schritten: Konfiguration exportieren, in der Web-App importieren,
+dann `Mode`, `Api_Url` und `Api_Key` in `config.json` eintragen und Feedy neu starten.
+
 ## Tasten
 
 Globales Kürzel (wie bisher, Standard Strg+Windows+R): Fenster öffnen bzw. wieder schließen.
@@ -82,6 +121,8 @@ Bild auf und Bild ab ohne Strg blättern wie gewohnt im Text. Die Belegung läss
 | Schlüssel | Standard | Bedeutung |
 |---|---|---|
 | `Redis_Host`, `Redis_Port`, `Redis_Password` | wie bisher | Zugang zu Redis, Passwort im Klartext |
+| `Mode` | redis | `redis` (direkt) oder `api` (über den Feedy-Server) |
+| `Api_Url`, `Api_Key` | leer | Adresse und API-Schlüssel des Feedy-Servers |
 | `Hotkey_Modifier`, `Hotkey_Key` | 10, 82 | globales Kürzel (2 Strg, 1 Alt, 4 Umschalt, 8 Windows) |
 | `SyncMinutes` | 10 | Abstand der automatischen Aktualisierung |
 | `ReadFilter` | all | `all`, `unread` oder `read`; F2 ändert den Wert |
@@ -134,6 +175,6 @@ Fehler stehen immer in `feedy_fehler.log` im Programmordner. Passwörter werden 
 
 ## Tests
 
-`tests/Tests.cs` enthält 75 Tests. Sie laufen unter Linux mit Mono gegen ein echtes Redis
+`tests/Tests.cs` enthält 79 Tests (der API-Betrieb wird gegen den echten Feedy-Server geprüft). Sie laufen unter Linux mit Mono gegen ein echtes Redis
 und einen lokalen Webserver: `./run-tests.sh --bench`. Die CI des Repositorys führt sie bei jeder
 Änderung aus und baut zusätzlich mit dem echten Windows-Compiler.

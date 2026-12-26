@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Feedy RSS Reader")]
 [assembly: AssemblyProduct("Feedy")]
-[assembly: AssemblyVersion("12.0.0.0")]
-[assembly: AssemblyFileVersion("12.0.0.0")]
+[assembly: AssemblyVersion("12.1.0.0")]
+[assembly: AssemblyFileVersion("12.1.0.0")]
 // Sorgt dafür, dass die neueren Barrierefreiheits-Funktionen von Windows Forms aktiv sind.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
@@ -26,6 +26,15 @@ namespace Feedy
         public SyncEngine Sync;
         public ArticleLoader Loader;
         public Announcer Announcer;
+        /// <summary>Gesetzt im API-Betrieb (Feedy-Server statt Redis).</summary>
+        public ApiClient Api;
+        /// <summary>Fehler in der Konfiguration des API-Betriebs; dann läuft Feedy nicht an den Daten.</summary>
+        public string ApiConfigError;
+
+        public bool BackendDown { get { return Api != null ? Api.IsDown : Redis.IsDown; } }
+        public string BackendError { get { return ApiConfigError ?? (Api != null ? Api.LastError : Redis.LastError); } }
+        public string BackendName { get { return Api != null ? "Der Feedy-Server" : "Redis"; } }
+        public void ResetBackoff() { if (Api == null) Redis.ResetBackoff(); }
 
         public static App Create(Config cfg)
         {
@@ -34,11 +43,21 @@ namespace Feedy
             Log.DebugEnabled = cfg.Debug;
             Sanitizer.AllowImages = cfg.Images;
             a.Redis = new RedisClient(cfg.RedisHost, cfg.RedisPort, cfg.EffectivePassword);
-            a.Store = new Store(a.Redis, cfg);
+            if (cfg.UseApi)
+            {
+                a.ApiConfigError = ApiClient.CheckUrl(cfg.ApiUrl, cfg.ApiAllowHttp);
+                if (a.ApiConfigError == null && cfg.ApiKey.Length == 0) a.ApiConfigError = "In der Konfiguration fehlt der API-Schlüssel (Api_Key).";
+                // Bei fehlerhafter Angabe wird nichts gesendet: Adresse auf den eigenen Rechner, die nicht antwortet.
+                a.Api = new ApiClient(a.ApiConfigError == null ? cfg.ApiUrl : "http://127.0.0.1:9", cfg.ApiKey);
+                a.Store = new ApiStore(a.Api, cfg);
+            }
+            else a.Store = new Store(a.Redis, cfg);
             a.FeedHttp = Http.Create(15);
             a.PageHttp = Http.Create(12);
             a.Sync = new SyncEngine(a.FeedHttp, a.Store, cfg);
             a.Loader = new ArticleLoader(a.PageHttp);
+            a.Sync.Api = a.Api;
+            a.Loader.Api = a.Api;
             a.Announcer = new Announcer();
             a.Announcer.Enabled = cfg.Announce;
             return a;
@@ -47,6 +66,7 @@ namespace Feedy
         public void Dispose()
         {
             try { if (Redis != null) Redis.Dispose(); } catch (Exception) { }
+            try { if (Api != null) Api.Dispose(); } catch (Exception) { }
             try { if (FeedHttp != null) FeedHttp.Dispose(); } catch (Exception) { }
             try { if (PageHttp != null) PageHttp.Dispose(); } catch (Exception) { }
         }

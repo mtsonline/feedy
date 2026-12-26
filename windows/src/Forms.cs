@@ -210,7 +210,7 @@ namespace Feedy
 
         private string Describe(FeedCount c)
         {
-            if (!main.App.Store.Loaded) return main.App.Redis.IsDown ? "nicht verfügbar" : "wird geladen";
+            if (!main.App.Store.Loaded) return main.App.BackendDown ? "nicht verfügbar" : "wird geladen";
             if (c == null || c.Total == 0) return "leer";
             return c.Unread.ToString(CultureInfo.InvariantCulture) + " ungelesen, " + c.Total.ToString(CultureInfo.InvariantCulture) + " gesamt";
         }
@@ -481,7 +481,7 @@ namespace Feedy
             if (visible.Count == 0)
             {
                 string empty = main.App.Store.Loaded ? EmptyText
-                    : (main.App.Redis.IsDown ? "Redis ist nicht erreichbar. Mit F5 erneut versuchen." : "Artikel werden geladen …");
+                    : (main.App.BackendDown ? main.App.BackendName + " ist nicht erreichbar. Mit F5 erneut versuchen." : "Artikel werden geladen …");
                 items = new string[] { empty };
             }
             else
@@ -618,7 +618,7 @@ namespace Feedy
         private bool RedisFailed(int result, string what)
         {
             if (result >= 0) return false;
-            main.SetStatus(what + " nicht möglich: Redis ist nicht erreichbar.", true);
+            main.SetStatus(what + " nicht möglich: " + main.App.BackendName + " ist nicht erreichbar.", true);
             return true;
         }
 
@@ -1145,6 +1145,8 @@ namespace Feedy
             startTimer.Start();
             if (App.Cfg.LoadError != null)
                 Ui.Message(this, App.Cfg.LoadError + "\r\n\r\nFeedy startet mit leeren Einstellungen.", "Feedy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else if (App.ApiConfigError != null)
+                Ui.Message(this, App.ApiConfigError + "\r\n\r\nBitte Api_Url und Api_Key in config.json prüfen.", "Feedy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             else if (InvalidKeyNote != null)
                 Ui.Message(this, InvalidKeyNote + "\r\n\r\nFür diese Angabe gilt die Standardtaste.", "Feedy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             else if (!hotkeyOk && Environment.OSVersion.Platform == PlatformID.Win32NT)
@@ -1211,6 +1213,8 @@ namespace Feedy
             menu.Items.Add(new ToolStripSeparator());
             AddMenu("OPML &importieren …", delegate { ImportOpml(); });
             AddMenu("OPML e&xportieren …", delegate { ExportOpml(); });
+            AddMenu("&Konfiguration exportieren …", delegate { ExportConfig(); });
+            AddMenu("Konfiguration i&mportieren …", delegate { ImportConfig(); });
             menu.Items.Add(new ToolStripSeparator());
             AddMenu("&Tastenkürzel anzeigen", delegate { ShowHelp(); });
             debugItem = new ToolStripMenuItem("&Debug-Protokoll");
@@ -1317,7 +1321,7 @@ namespace Feedy
             if (delete)
             {
                 int n = App.Store.Delete(new string[] { a.Id });
-                if (n < 0) { SetStatus("Löschen nicht möglich: Redis ist nicht erreichbar.", true); return; }
+                if (n < 0) { SetStatus("Löschen nicht möglich: " + App.BackendName + " ist nicht erreichbar.", true); return; }
                 App.Loader.Forget(a.Id);
                 SetStatus("Artikel gelöscht. Strg+Z macht das rückgängig.", false);
             }
@@ -1490,12 +1494,12 @@ namespace Feedy
                     if (manual) SetStatus("Die Synchronisierung läuft bereits.", true);
                     return;
                 }
-                if (manual) App.Redis.ResetBackoff();
+                if (manual) App.ResetBackoff();
                 SetStatus("Feeds werden aktualisiert …", manual);
                 SyncResult r = await App.Sync.RunAsync(manual);
                 if (IsDisposed) return;
                 string msg = r.Summary();
-                if (r.RedisDown && App.Redis.LastError != null) msg += " Ursache: " + App.Redis.LastError;
+                if (r.RedisDown && App.BackendError != null) msg += " Ursache: " + App.BackendError;
                 bool first = firstLoadPending && App.Store.Loaded;
                 if (first) firstLoadPending = false;
                 bool rebuild = manual || first;
@@ -1545,11 +1549,29 @@ namespace Feedy
             using (FeedEditDialog d = new FeedEditDialog(App.Cfg, "Feed hinzufügen", App.Cfg.NextFreeFeedId(), "", "", true))
             {
                 if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
-                App.Cfg.Feeds[d.IdBox.Text.Trim()] = new FeedDef(d.NameBox.Text.Trim(), d.UrlBox.Text.Trim());
+                if (!SaveFeed(d.IdBox.Text.Trim(), d.NameBox.Text.Trim(), d.UrlBox.Text.Trim(), true)) return;
             }
             App.Cfg.Save();
             if (current == Feeds) Feeds.Rebuild();
             StartSync(true);
+        }
+
+        /// <summary>Speichert einen Feed lokal oder, im API-Betrieb, auf dem Server.</summary>
+        public bool SaveFeed(string id, string name, string url, bool isNew)
+        {
+            if (App.Api != null)
+            {
+                ApiStore st = App.Store as ApiStore;
+                bool notify;
+                if (st == null || !st.Notify.TryGetValue(id, out notify)) notify = false;
+                if (!App.Api.SaveFeed(id, name, url, notify, isNew))
+                {
+                    SetStatus("Der Feed konnte nicht gespeichert werden. " + (App.BackendError ?? "Der Server hat die Angaben abgelehnt."), true);
+                    return false;
+                }
+            }
+            App.Cfg.Feeds[id] = new FeedDef(name, url);
+            return true;
         }
 
         public void EditFeed(string id)
@@ -1559,7 +1581,7 @@ namespace Feedy
             using (FeedEditDialog d = new FeedEditDialog(App.Cfg, "Feed bearbeiten", id, f.Name, f.Url, false))
             {
                 if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
-                App.Cfg.Feeds[id] = new FeedDef(d.NameBox.Text.Trim(), d.UrlBox.Text.Trim());
+                if (!SaveFeed(id, d.NameBox.Text.Trim(), d.UrlBox.Text.Trim(), false)) return;
             }
             App.Cfg.Save();
             if (current == Feeds) Feeds.Rebuild();
@@ -1588,10 +1610,20 @@ namespace Feedy
                 if (r == DialogResult.Cancel) return;
             }
             string msg = "Feed entfernt.";
-            if (r == DialogResult.Yes)
+            if (App.Api != null)
+            {
+                if (!App.Api.DeleteFeed(id, r == DialogResult.Yes))
+                {
+                    SetStatus("Der Feed konnte nicht gelöscht werden. " + (App.BackendError ?? ""), true);
+                    return;
+                }
+                if (r == DialogResult.Yes) msg = "Feed und gespeicherte Artikel gelöscht.";
+                App.Store.Reload();
+            }
+            else if (r == DialogResult.Yes)
             {
                 if (App.Store.PurgeFeed(baseId)) msg = "Feed und gespeicherte Artikel gelöscht.";
-                else msg = "Feed entfernt. Die Artikel konnten nicht gelöscht werden, weil Redis nicht erreichbar ist.";
+                else msg = "Feed entfernt. Die Artikel konnten nicht gelöscht werden, weil " + App.BackendName + " nicht erreichbar ist.";
             }
             App.Cfg.Feeds.Remove(id);
             App.Cfg.Save();
@@ -1608,7 +1640,18 @@ namespace Feedy
                 if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
                 try
                 {
-                    OpmlImportResult r = Opml.Import(App.Cfg, d.FileName);
+                    OpmlImportResult r;
+                    if (App.Api != null)
+                    {
+                        ApiResult ar = App.Api.Post("/opml", System.IO.File.ReadAllText(d.FileName, Encoding.UTF8));
+                        if (!ar.Ok || ar.Json == null) throw new InvalidOperationException(App.BackendError ?? "Der Server hat die Datei abgelehnt.");
+                        r = new OpmlImportResult();
+                        r.Added = (int)Json.Long(ar.Json, "added", 0);
+                        r.SkippedExisting = (int)Json.Long(ar.Json, "existing", 0);
+                        r.SkippedInvalid = (int)Json.Long(ar.Json, "invalid", 0);
+                        App.Store.Reload();
+                    }
+                    else r = Opml.Import(App.Cfg, d.FileName);
                     App.Cfg.Save();
                     if (current == Feeds) Feeds.Rebuild();
                     Ui.Message(this, r.Added + " Feeds hinzugefügt, " + r.SkippedExisting + " bereits vorhanden, " + r.SkippedInvalid + " mit ungültiger Adresse übersprungen.",
@@ -1638,6 +1681,67 @@ namespace Feedy
                 catch (Exception ex)
                 {
                     Ui.Message(this, "Die Datei konnte nicht geschrieben werden: " + ex.Message, "OPML-Export", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        /// <summary>Schreibt Feeds und Einstellungen ohne Passwort und ohne API-Schlüssel in eine Datei.</summary>
+        public void ExportConfigTo(string path)
+        {
+            System.IO.File.WriteAllText(path, App.Cfg.ExportJson(), new UTF8Encoding(false));
+        }
+
+        /// <summary>Übernimmt die Feeds einer Konfigurationsdatei; liefert die Meldung für den Benutzer.</summary>
+        public string ImportConfigFrom(string path)
+        {
+            string text = System.IO.File.ReadAllText(path, Encoding.UTF8);
+            int added, existing, invalid;
+            if (App.Api != null)
+            {
+                ApiResult ar = App.Api.Post("/config", text);
+                if (!ar.Ok || ar.Json == null) throw new InvalidOperationException(App.BackendError ?? "Der Server hat die Datei abgelehnt.");
+                added = (int)Json.Long(ar.Json, "added", 0); existing = (int)Json.Long(ar.Json, "existing", 0); invalid = (int)Json.Long(ar.Json, "invalid", 0);
+                App.Store.Reload();
+            }
+            else
+            {
+                int[] r = App.Cfg.ImportFeeds(text);
+                added = r[0]; existing = r[1]; invalid = r[2];
+            }
+            App.Cfg.Save();
+            if (current == Feeds) Feeds.Rebuild();
+            return added + " Feeds hinzugefügt, " + existing + " bereits vorhanden, " + invalid + " ungültig. Zugangsdaten aus der Datei wurden nicht übernommen.";
+        }
+
+        private void ExportConfig()
+        {
+            using (SaveFileDialog d = new SaveFileDialog())
+            {
+                d.Title = "Konfiguration exportieren (ohne Passwort und API-Schlüssel)";
+                d.Filter = "JSON-Dateien (*.json)|*.json";
+                d.FileName = "feedy-config.json";
+                if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
+                try { ExportConfigTo(d.FileName); SetStatus("Konfiguration exportiert, ohne Passwort und API-Schlüssel.", true); }
+                catch (Exception ex) { Ui.Message(this, "Die Datei konnte nicht geschrieben werden: " + ex.Message, "Konfiguration exportieren", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            }
+        }
+
+        private void ImportConfig()
+        {
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Title = "Konfiguration importieren";
+                d.Filter = "JSON-Dateien (*.json)|*.json|Alle Dateien (*.*)|*.*";
+                if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
+                try
+                {
+                    string msg = ImportConfigFrom(d.FileName);
+                    Ui.Message(this, msg, "Konfiguration importieren", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    StartSync(true);
+                }
+                catch (Exception ex)
+                {
+                    Ui.Message(this, "Die Datei konnte nicht übernommen werden: " + ex.Message, "Konfiguration importieren", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
         }

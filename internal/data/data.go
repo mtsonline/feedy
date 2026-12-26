@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Sub is one device that receives notifications.
@@ -64,9 +65,11 @@ type State struct {
 
 // File is the state with its place on disk.
 type File struct {
-	mu   sync.Mutex
-	path string
-	s    State
+	mu    sync.Mutex
+	path  string
+	s     State
+	mtime time.Time
+	size  int64
 }
 
 // Open reads the file in dir (or starts empty).
@@ -76,26 +79,51 @@ func Open(dir string) (*File, error) {
 	}
 	f := &File{path: filepath.Join(dir, "feedy.json")}
 	f.s.SyncMinutes = 10
-	b, err := os.ReadFile(f.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return f, nil
-	}
-	if err != nil {
+	if err := f.load(); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, &f.s); err != nil {
-		return nil, errors.New("data: " + f.path + " is damaged: " + err.Error())
-	}
-	if f.s.SyncMinutes < 1 {
-		f.s.SyncMinutes = 10
-	}
 	return f, nil
+}
+
+// load reads the file from disk (nothing to do when it does not exist yet).
+func (f *File) load() error {
+	st, err := os.Stat(f.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(f.path)
+	if err != nil {
+		return err
+	}
+	var s State
+	if err := json.Unmarshal(b, &s); err != nil {
+		return errors.New("data: " + f.path + " is damaged: " + err.Error())
+	}
+	if s.SyncMinutes < 1 {
+		s.SyncMinutes = 10
+	}
+	f.s, f.mtime, f.size = s, st.ModTime(), st.Size()
+	return nil
+}
+
+// refresh takes over changes another process made to the file, e.g. the
+// command "feedy key NAME" while the server runs. Caller holds the lock.
+func (f *File) refresh() {
+	st, err := os.Stat(f.path)
+	if err != nil || (st.ModTime().Equal(f.mtime) && st.Size() == f.size) {
+		return
+	}
+	_ = f.load() // a damaged file keeps the state in memory
 }
 
 // Read gives a copy of the state.
 func (f *File) Read() State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.refresh()
 	s := f.s
 	s.Subs = append([]Sub(nil), f.s.Subs...)
 	s.Keys = append([]APIKey(nil), f.s.Keys...)
@@ -107,6 +135,7 @@ func (f *File) Read() State {
 func (f *File) Update(fn func(*State)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.refresh()
 	fn(&f.s)
 	b, err := json.MarshalIndent(&f.s, "", "  ")
 	if err != nil {
@@ -116,7 +145,13 @@ func (f *File) Update(fn func(*State)) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, f.path)
+	if err := os.Rename(tmp, f.path); err != nil {
+		return err
+	}
+	if st, err := os.Stat(f.path); err == nil {
+		f.mtime, f.size = st.ModTime(), st.Size()
+	}
+	return nil
 }
 
 // Token creates a random secret of n bytes (URL-safe text).

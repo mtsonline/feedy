@@ -12,6 +12,8 @@ Stand: 27.12.2026
   API-Schlüssel (Einstellungen oder `feedy key NAME`); ein Schlüssel öffnet auch die Web-App.
 - **Feed-Liste:** Der Server hält sie in Redis (`feedy:feeds`), die Windows-Version in `config.json`.
   Export und Import der Konfiguration (Format der Windows-Version) und OPML verbinden beide.
+- **Windows-Version mit zwei Betriebsarten:** direkt Redis oder `"Mode": "api"` über den Server
+  (`ApiStore` ersetzt `Store`, gleiche Oberfläche). Im API-Betrieb liegt die Feed-Liste auf dem Server.
 - **Go ohne fremde Abhängigkeiten**, Oberfläche ohne Framework (Vorlage: Tickytally).
 - **Windows-Version:** C#-5-kompatibel, gebaut mit dem in Windows enthaltenen `csc.exe`.
 - **Bilder** sind in beiden Versionen standardmäßig aus.
@@ -29,7 +31,8 @@ Stand: 27.12.2026
 
 ## Offen
 
-- API-Betrieb in der Windows-Version (statt direkt Redis), samt Export/Import der Konfiguration dort.
+- Windows im API-Betrieb: Aktionen laufen synchron über den Server. Bei langsamer Leitung wäre
+  „sofort anzeigen, im Hintergrund senden“ flüssiger (noch nicht gebaut).
 - Mit NVDA unter Windows und mit TalkBack/VoiceOver am Handy prüfen (nur am echten Gerät möglich).
 - Mitteilungen an echten Geräten prüfen (Push-Dienste der Browser sind in den Tests ersetzt).
 
