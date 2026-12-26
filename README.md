@@ -41,6 +41,17 @@ docker compose up -d
 docker compose logs app        # zeigt beim ersten Start den Einrichtungscode
 ```
 
+Das fertige Image `ghcr.io/mtsonline/feedy` entsteht mit dem ersten Release. Bis dahin, oder wer lieber
+selbst baut, startet aus dem Quelltext:
+
+```bash
+git clone https://github.com/mtsonline/feedy.git && cd feedy
+docker compose -f docker-compose.local.yml up -d --build
+docker compose -f docker-compose.local.yml logs app
+```
+
+Dann:
+
 1. `http://localhost:8088` öffnen.
 2. Einrichtungscode aus dem Protokoll eingeben und ein Passwort festlegen.
 3. In den Einstellungen Host, Port und Passwort von Redis eintragen. Läuft Redis auf demselben Server,
@@ -95,8 +106,9 @@ Sie arbeitet wahlweise direkt mit Redis oder über die API des Servers; dann gen
 (siehe „Zwei Betriebsarten“ in der Anleitung).
 
 Kurz: Ordner `windows` herunterladen, `build.cmd` starten (nutzt den in Windows eingebauten Compiler,
-es muss nichts installiert werden), `Feedy.exe` starten. Fertige Programme liegen unter
-[Releases](https://github.com/mtsonline/feedy/releases).
+es muss nichts installiert werden), `Feedy.exe` starten. Fertige Programme liegen, sobald es ein
+Release gibt, unter [Releases](https://github.com/mtsonline/feedy/releases); ein Release entsteht
+durch einen Tag der Form `v12.1.0`.
 
 ## Daten
 

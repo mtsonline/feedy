@@ -1,0 +1,27 @@
+# Feedy aus dem Quelltext bauen und starten (ohne fertiges Image):
+#   git clone https://github.com/mtsonline/feedy.git && cd feedy
+#   docker compose -f docker-compose.local.yml up -d --build
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      FEEDY_BASE_URL: ${FEEDY_BASE_URL:-}
+      FEEDY_TRUST_PROXY: ${FEEDY_TRUST_PROXY:-0}
+      FEEDY_ALLOW_PRIVATE: ${FEEDY_ALLOW_PRIVATE:-0}
+      FEEDY_SETUP_CODE: ${FEEDY_SETUP_CODE:-}
+      FEEDY_REDIS_HOST: ${FEEDY_REDIS_HOST:-}
+      FEEDY_REDIS_PORT: ${FEEDY_REDIS_PORT:-6379}
+      FEEDY_REDIS_PASSWORD: ${FEEDY_REDIS_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${FEEDY_PORT:-8088}:8080"
+    volumes:
+      - feedy-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  feedy-data:
