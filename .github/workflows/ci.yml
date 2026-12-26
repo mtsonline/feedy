@@ -1,0 +1,69 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server und Web-App (Go, Redis, Playwright + axe)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8
+        ports: ["16399:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FEEDY_TEST_REDIS: 127.0.0.1:16399
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: node tools/checki18n.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+      - name: Docker-Image baut
+        run: docker build -t feedy:ci .
+
+  windows-tests:
+    name: Windows-Version – Tests (Mono, Redis)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mono, Redis und virtuellen Bildschirm installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mono-devel libmono-system-windows-forms4.0-cil libmono-system-net-http4.0-cil redis-server xvfb
+          sudo systemctl stop redis-server || true
+      - name: 75 Tests (echtes Redis, lokaler Webserver, Oberfläche)
+        run: |
+          cd windows
+          ./run-tests.sh --bench | tee /tmp/tests.txt
+          grep -q "0 fehlgeschlagen" /tmp/tests.txt
+
+  windows-build:
+    name: Windows-Version – Bau mit csc.exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bauen wie build.cmd
+        shell: cmd
+        run: |
+          "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu /warn:3 /out:Feedy.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xml.dll /r:System.Net.Http.dll /r:Accessibility.dll windows\src\*.cs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Feedy-Windows
+          path: Feedy.exe
+          if-no-files-found: error

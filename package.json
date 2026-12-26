@@ -1,0 +1,14 @@
+{
+  "name": "feedy",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Browser tests (Playwright + axe) for the Feedy web app",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.0"
+  }
+}

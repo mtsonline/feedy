@@ -1,0 +1,9 @@
+.git
+node_modules
+test-results
+windows
+tests
+claude
+docs
+data
+.env

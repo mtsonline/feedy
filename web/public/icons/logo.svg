@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+ <title>Feedy</title>
+ <defs>
+  <filter id="sticker" x="-10%" y="-10%" width="120%" height="120%">
+   <feMorphology in="SourceAlpha" operator="dilate" radius="8" result="d"/>
+   <feFlood flood-color="#fff"/>
+   <feComposite in2="d" operator="in"/>
+   <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+ </defs>
+ <g filter="url(#sticker)">
+ <!-- Funkwellen: Neuigkeiten aus dem Netz fliegen dem Notizbuch zu -->
+ <g fill="none" stroke="#e09b00" stroke-width="26" stroke-linecap="round">
+  <path d="M352 84 A76 76 0 0 1 428 160"/>
+  <path d="M352 30 A130 130 0 0 1 482 160" opacity=".75"/>
+ </g>
+ <circle cx="352" cy="160" r="22" fill="#e09b00"/>
+ <g stroke="#17302c" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Notizbuch, leicht geneigt -->
+  <g transform="rotate(-7 230 300)">
+   <rect x="96" y="150" width="268" height="300" rx="26" fill="#fffaf0"/>
+   <path d="M96 176 Q96 150 122 150 H152 V450 H122 Q96 450 96 424 Z" fill="#ff8fab"/>
+   <g fill="#c9d6d3" stroke-width="7">
+    <rect x="76" y="196" width="52" height="20" rx="10"/>
+    <rect x="76" y="258" width="52" height="20" rx="10"/>
+    <rect x="76" y="320" width="52" height="20" rx="10"/>
+    <rect x="76" y="382" width="52" height="20" rx="10"/>
+   </g>
+   <!-- Gesicht -->
+   <g stroke="none">
+    <ellipse cx="222" cy="250" rx="17" ry="23" fill="#17302c"/>
+    <ellipse cx="296" cy="250" rx="17" ry="23" fill="#17302c"/>
+    <circle cx="229" cy="241" r="7.5" fill="#fff"/>
+    <circle cx="303" cy="241" r="7.5" fill="#fff"/>
+    <ellipse cx="196" cy="290" rx="13" ry="8" fill="#ff8fab"/>
+    <ellipse cx="322" cy="290" rx="13" ry="8" fill="#ff8fab"/>
+   </g>
+   <path d="M238 282 Q259 308 280 282 Z" fill="#c2405e" stroke-width="6"/>
+   <!-- Notizzeilen, die letzte entsteht gerade -->
+   <path d="M186 346 H330 M186 384 H300" fill="none" stroke="#9db3ae" stroke-width="9"/>
+   <path d="M186 420 H236" fill="none" stroke="#17302c" stroke-width="9"/>
+  </g>
+  <!-- Bleistift schreibt die Zeile -->
+  <g transform="translate(250 430) rotate(42) scale(.62)">
+   <path d="M-46 -72 L46 -72 L0 0 Z" fill="#f6d9a8"/>
+   <path d="M-14 -24 L14 -24 L0 0 Z" fill="#17302c" stroke-width="6"/>
+   <rect x="-46" y="-232" width="92" height="162" rx="6" fill="#ffc845"/>
+   <rect x="-49" y="-260" width="98" height="30" rx="6" fill="#c9d6d3"/>
+   <path d="M-44 -260 V-274 Q-44 -298 -20 -298 H20 Q44 -298 44 -274 V-260 Z" fill="#ff8fab"/>
+  </g>
+ </g>
+ </g>
+</svg>

@@ -1,0 +1,103 @@
+﻿// Feedy RSS Reader - Programmstart
+using System;
+using System.IO;
+using System.Net.Http;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Feedy RSS Reader")]
+[assembly: AssemblyProduct("Feedy")]
+[assembly: AssemblyVersion("12.0.0.0")]
+[assembly: AssemblyFileVersion("12.0.0.0")]
+// Sorgt dafür, dass die neueren Barrierefreiheits-Funktionen von Windows Forms aktiv sind.
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
+
+namespace Feedy
+{
+    /// <summary>Bündelt alle Dienste der Anwendung.</summary>
+    public sealed class App : IDisposable
+    {
+        public Config Cfg;
+        public RedisClient Redis;
+        public Store Store;
+        public HttpClient FeedHttp;
+        public HttpClient PageHttp;
+        public SyncEngine Sync;
+        public ArticleLoader Loader;
+        public Announcer Announcer;
+
+        public static App Create(Config cfg)
+        {
+            App a = new App();
+            a.Cfg = cfg;
+            Log.DebugEnabled = cfg.Debug;
+            Sanitizer.AllowImages = cfg.Images;
+            a.Redis = new RedisClient(cfg.RedisHost, cfg.RedisPort, cfg.EffectivePassword);
+            a.Store = new Store(a.Redis, cfg);
+            a.FeedHttp = Http.Create(15);
+            a.PageHttp = Http.Create(12);
+            a.Sync = new SyncEngine(a.FeedHttp, a.Store, cfg);
+            a.Loader = new ArticleLoader(a.PageHttp);
+            a.Announcer = new Announcer();
+            a.Announcer.Enabled = cfg.Announce;
+            return a;
+        }
+
+        public void Dispose()
+        {
+            try { if (Redis != null) Redis.Dispose(); } catch (Exception) { }
+            try { if (FeedHttp != null) FeedHttp.Dispose(); } catch (Exception) { }
+            try { if (PageHttp != null) PageHttp.Dispose(); } catch (Exception) { }
+        }
+    }
+
+    public static class Program
+    {
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            bool created;
+            using (Mutex mutex = new Mutex(true, "Local\\FeedyRssReader_SingleInstance", out created))
+            {
+                if (!created)
+                {
+                    MessageBox.Show("Feedy läuft bereits. Sie finden es im Infobereich neben der Uhr.", "Feedy",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return 1;
+                }
+                try
+                {
+                    // Neue Barrierefreiheits-Funktionen von Windows Forms einschalten (u. a. Ansagen per UI Automation)
+                    AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures", false);
+                    AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures.2", false);
+                    AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures.3", false);
+                    AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures.4", false);
+                }
+                catch (Exception) { }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
+                {
+                    Log.Error("Unbehandelter Fehler: " + e.Exception);
+                };
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+                {
+                    Log.Error("Schwerer Fehler: " + e.ExceptionObject);
+                };
+
+                string dir = AppDomain.CurrentDomain.BaseDirectory;
+                Log.Dir = dir;
+                Config cfg = Config.LoadFromDir(dir);
+                App app = App.Create(cfg);
+                MainForm main = new MainForm(app);
+                main.StartBackground();
+                Application.Run();
+                GC.KeepAlive(mutex);
+                return 0;
+            }
+        }
+    }
+}

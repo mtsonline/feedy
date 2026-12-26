@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="app-version" content="0.1.0">
+  <meta name="theme-color" content="#0b5d57">
+  <title>Feedy</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="app.css?v=0.1.0">
+  <script type="module" src="js/app.js?v=0.1.0"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Zum Inhalt springen</a>
+  <header class="topbar">
+    <a class="brand" href="#/"><img class="brand-logo" src="icons/icon.svg" alt="" width="32" height="32"> <span class="brand-name">Feedy</span></a>
+    <p id="status" class="status" role="status"></p>
+  </header>
+  <div id="offline" class="banner" role="status" hidden></div>
+  <main id="main" tabindex="-1"><p>Feedy wird geladen …</p></main>
+  <nav id="tabbar" class="tabbar" aria-label="Bereiche" hidden></nav>
+  <div id="live" class="sr-only" aria-live="polite"></div>
+  <noscript><p>Feedy braucht JavaScript. / Feedy needs JavaScript.</p></noscript>
+</body>
+</html>

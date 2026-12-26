@@ -1,0 +1,19 @@
+# Abhängigkeiten und Testergebnisse
+node_modules/
+/test-results/
+/playwright-report/
+# Gebaute Programme
+*.exe
+*.mdb
+/feedy
+# Persönliche Daten: Konfiguration mit Zugangsdaten, Serverzustand, Protokolle
+config.json
+config_ps.json
+config.json.defekt-*
+feedy.json
+/data/
+.env
+.env.bak-*
+*.log
+*.log.alt
+feedy_debug.txt

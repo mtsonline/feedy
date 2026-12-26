@@ -1,0 +1,19 @@
+{
+  "id": "./",
+  "name": "Feedy",
+  "short_name": "Feedy",
+  "description": "RSS-Reader: Feeds lesen, merken, archivieren",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "categories": ["news", "productivity"],
+  "background_color": "#f2f6f5",
+  "theme_color": "#0b5d57",
+  "lang": "de",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
