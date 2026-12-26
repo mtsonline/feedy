@@ -1128,7 +1128,7 @@ namespace Feedy
             if (remote != null)
             {
                 // Kommt aus dem Hintergrund-Thread: in den Oberflächen-Thread wechseln, melden, Liste angleichen
-                remote.WriteFailed += delegate(string message)
+                remote.Notice += delegate(string message)
                 {
                     if (IsDisposed || !IsHandleCreated) return;
                     try { BeginInvoke((MethodInvoker)delegate { SetStatus(message, true); if (Visible && current != Content) RebuildCurrent(); }); }

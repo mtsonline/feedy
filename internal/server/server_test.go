@@ -362,6 +362,21 @@ func TestFeedsSyncArticles(t *testing.T) {
 	if len(undo.Restored) != 1 || undo.Restored[0] != a2 {
 		t.Fatalf("undo: %+v", undo)
 	}
+	// undo by ids is exact and may be repeated (a program retries after a lost answer)
+	e.must("POST", "/api/v1/articles/delete", m{"ids": []string{a2}}, nil)
+	e.must("POST", "/api/v1/articles/delete", m{"ids": []string{a1}}, nil)
+	e.must("POST", "/api/v1/articles/undo", m{"ids": []string{a2}}, &undo)
+	if len(undo.Restored) != 1 || undo.Restored[0] != a2 {
+		t.Fatalf("undo by ids must restore that delete, not the last one: %+v", undo)
+	}
+	e.must("POST", "/api/v1/articles/undo", m{"ids": []string{a2}}, &undo)
+	if len(undo.Restored) != 0 {
+		t.Fatalf("a repeated undo must do nothing: %+v", undo)
+	}
+	e.must("POST", "/api/v1/articles/undo", m{}, &undo)
+	if len(undo.Restored) != 1 || undo.Restored[0] != a1 {
+		t.Fatalf("undo without ids restores the last delete: %+v", undo)
+	}
 
 	// OPML keeps the ids
 	var opml string

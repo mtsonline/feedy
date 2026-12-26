@@ -1162,17 +1162,59 @@ namespace Feedy.Tests
                 T.True(((ApiStore)app.Store).Flush(60000), "alle 200 der Reihe nach abgeliefert");
                 T.True(third.Store.Reload() && !third.Store.Find(v[2].Id).Read, "Endstand auf dem Server stimmt (Reihenfolge eingehalten)");
 
-                // Server fällt aus: die Änderung ist sofort sichtbar, wird dann gemeldet und der Cache angeglichen
-                string reported = null;
-                ((ApiStore)app.Store).WriteFailed += delegate(string msg) { reported = msg; };
+                // Server fällt aus: Änderungen bleiben sichtbar, warten und werden nachgeholt
+                ApiStore mine = (ApiStore)app.Store;
+                mine.RetryDelayMs = 100;
+                List<string> notices = new List<string>();
+                mine.Notice += delegate(string msg) { lock (notices) notices.Add(msg); };
                 app.Api.SimulateOffline = true;
                 T.Eq(1, app.Store.SetFlag(new string[] { v[2].Id }, "read", true), "Änderung wird angenommen");
+                T.Eq(1, app.Store.Delete(new string[] { v[1].Id }), "Löschen wird angenommen");
+                T.True(app.Store.Find(v[2].Id).Read && app.Store.Find(v[1].Id) == null, "beides ist sofort sichtbar");
                 Stopwatch wait = Stopwatch.StartNew();
-                while (reported == null && wait.ElapsedMilliseconds < 5000) Thread.Sleep(20);
-                T.Contains(reported, "konnte nicht gespeichert werden", "Fehlschlag wird gemeldet");
-                app.Api.SimulateOffline = false;
-                T.True(app.Store.Reload() && !app.Store.Find(v[2].Id).Read, "nach dem Ausfall gilt wieder der Stand des Servers");
+                while (notices.Count == 0 && wait.ElapsedMilliseconds < 5000) Thread.Sleep(20);
+                T.Eq(1, notices.Count, "genau eine Meldung zum Ausfall");
+                T.Contains(notices[0], "nachgeholt, sobald er wieder erreichbar ist", "Meldung sagt, dass nachgeholt wird");
+                T.Contains(notices[0], "Noch nicht ausgeführt: 1 Artikel als gelesen markieren", "Meldung nennt, was noch nicht ausgeführt ist");
+                T.True(mine.IsWaiting && mine.PendingCount == 2, "zwei Änderungen warten");
+                T.True(!app.Store.Reload(), "solange Änderungen warten, überdeckt der Serverstand sie nicht");
+                T.True(app.Store.Find(v[1].Id) == null, "die gelöschte Zeile bleibt gelöscht");
+                string pendingFile = Path.Combine(tmp, "feedy_ausstehend.json");
+                T.True(File.Exists(pendingFile), "ausstehende Änderungen sind gesichert (überstehen einen Neustart)");
+                T.NotContains(File.ReadAllText(pendingFile), key, "die Datei enthält keinen Schlüssel");
+                T.True(third.Store.Reload() && !third.Store.Find(v[2].Id).Read && third.Store.Find(v[1].Id) != null, "der Server weiß noch nichts davon");
 
+                // "Neustart": ein neues Programm findet die Datei und holt nach, sobald der Server erreichbar ist
+                mine.Stop();
+                App restarted = App.Create(cfg);
+                ApiStore rs = (ApiStore)restarted.Store;
+                List<string> notices2 = new List<string>();
+                rs.Notice += delegate(string msg) { lock (notices2) notices2.Add(msg); };
+                T.True(rs.Flush(10000), "nach dem Neustart abgeliefert");
+                T.True(!File.Exists(pendingFile), "Datei ist danach weg");
+                T.True(third.Store.Reload() && third.Store.Find(v[2].Id).Read && third.Store.Find(v[1].Id) == null, "beide Änderungen sind in der richtigen Reihenfolge beim Server angekommen");
+                T.True(restarted.Store.Reload() && restarted.Store.Find(v[1].Id) == null, "neu gestartetes Programm zeigt den Stand");
+
+                // Ausfall und Rückkehr im laufenden Programm: Meldung "nachgeholt"
+                rs.RetryDelayMs = 100;
+                restarted.Api.SimulateOffline = true;
+                restarted.Store.SetFlag(new string[] { v[2].Id }, "read", false);
+                wait.Restart();
+                while (notices2.Count == 0 && wait.ElapsedMilliseconds < 5000) Thread.Sleep(20);
+                restarted.Api.SimulateOffline = false;
+                wait.Restart();
+                while (notices2.Count < 2 && wait.ElapsedMilliseconds < 8000) Thread.Sleep(20);
+                T.Eq(2, notices2.Count, "eine Meldung zum Ausfall, eine zur Rückkehr");
+                T.Contains(notices2[1], "wieder erreichbar. Alle ausstehenden Änderungen wurden nachgeholt", "Meldung zur Rückkehr");
+                T.True(third.Store.Reload() && !third.Store.Find(v[2].Id).Read, "nachgeholt");
+
+                // vom Server abgelehnt (hier: unbekannter Aufruf): wird benannt, nicht endlos wiederholt
+                app = restarted;
+                v = new List<Article> { app.Store.Find(v[0].Id), null, app.Store.Find(v[2].Id) };
+                T.True(v[0] != null && v[2] != null, "Artikel für die weiteren Schritte vorhanden");
+                T.Eq(1, app.Store.SetFlag(new string[] { v[0].Id }, "read", !v[0].Read), "Vorbereitung");
+                T.True(rs.Flush(10000), "abgeliefert");
+                v[1] = v[2];
                 LoadedBody b = app.Loader.GetAsync(app.Store.Find(v[0].Id)).Result;
                 T.True(b.FullText, "Volltext");
                 T.Contains(b.Html, "<p>Volltext vom Server</p>", "Inhalt");
@@ -1180,7 +1222,7 @@ namespace Feedy.Tests
                 LoadedBody b2 = app.Loader.GetAsync(app.Store.Find(v[1].Id)).Result;
                 T.True(!b2.FullText, "fehlende Seite: kein Volltext");
                 T.Contains(b2.Note, "HTTP 404", "Hinweis mit Grund");
-                T.Contains(b2.Html, "Kurz API Zwei", "Inhalt aus dem Feed");
+                T.Contains(b2.Html, "Kurz API Drei", "Inhalt aus dem Feed");
 
                 T.True(app.Api.DeleteFeed("heise", true), "Feed samt Artikeln löschen");
                 T.True(app.Store.Reload() && app.Store.Count == 0 && cfg.Feeds.Count == 0, "alles entfernt");

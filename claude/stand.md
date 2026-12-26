@@ -15,8 +15,11 @@ Stand: 27.12.2026
 - **Windows-Version mit zwei Betriebsarten:** direkt Redis oder `"Mode": "api"` über den Server
   (`ApiStore` ersetzt `Store`, gleiche Oberfläche). Im API-Betrieb liegt die Feed-Liste auf dem Server.
 - **Windows im API-Betrieb:** Änderungen wirken sofort im Cache und gehen im Hintergrund der Reihe nach
-  an den Server (`ApiStore`, Warteschlange). Schlägt eine fehl, wird das gemeldet und der Cache an den
-  Server angeglichen.
+  an den Server (`ApiStore`, Warteschlange). Ist der Server nicht erreichbar, bleiben sie sichtbar,
+  warten (auch über einen Neustart, `feedy_ausstehend.json`) und werden nachgeholt; Ausfall und
+  Rückkehr werden je einmal angesagt. Lehnt der Server etwas ab, wird es als „nicht ausgeführt“ benannt
+  und der Cache an den Server angeglichen. Aufrufe sind wiederholbar: `flag` immer mit `value`,
+  `undo` mit `ids`.
 - **Rechte der API-Schlüssel:** Schlüssel anlegen und widerrufen, Redis-Verbindung und Passwort ändern
   geht nur nach Anmeldung mit dem Passwort (`owner`-Routen), nie mit einem Schlüssel, auch nicht in
   einer damit geöffneten Web-App. Widerrufen meldet die damit geöffneten Browser ab.

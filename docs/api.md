@@ -141,6 +141,11 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"
 
 Antwort: `{ "changed": 1 }`. Löschen: `{ "deleted": 1 }`. Rückgängig: `{ "restored": ["heise:cd69…"] }`.
 
+`POST /articles/undo` ohne Rumpf macht das letzte Löschen rückgängig. Mit `{ "ids": ["…"] }` wird genau
+das Löschen dieser Artikel rückgängig gemacht; ist das schon geschehen, passiert nichts
+(`"restored": []`). Programme, die einen Aufruf nach einer verlorenen Antwort wiederholen, sollten
+deshalb die IDs mitschicken und bei `flag` immer `value` angeben statt umzuschalten.
+
 ## Aktualisieren
 
 `POST /sync` holt alle Feeds und antwortet, wenn es fertig ist:

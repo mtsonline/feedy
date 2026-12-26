@@ -156,84 +156,191 @@ namespace Feedy
         private string pendingBody;
         private string pendingEtag;
         // Änderungen wirken sofort im Arbeitsspeicher und gehen der Reihe nach im Hintergrund an den Server.
-        private readonly Queue<Func<bool>> queue = new Queue<Func<bool>>();
+        // Ist der Server nicht erreichbar, bleiben sie in der Warteschlange (auch über einen Neustart hinweg,
+        // Datei feedy_ausstehend.json) und werden nachgeholt, sobald er wieder antwortet.
+        private sealed class PendingOp
+        {
+            public string Path;
+            public string Body;   // JSON
+            public string Label;  // für Meldungen, z. B. "Löschen von 2 Artikeln"
+        }
+
+        private readonly List<PendingOp> queue = new List<PendingOp>();
         private readonly System.Threading.AutoResetEvent wake = new System.Threading.AutoResetEvent(false);
         private System.Threading.Thread worker;
         private bool busy;
-        private bool anyFailed;
+        private volatile bool waiting;       // Server nicht erreichbar, es wird wieder versucht
+        private volatile bool stopped;
+        private readonly List<string> rejected = new List<string>();
         private readonly List<List<Article>> localUndo = new List<List<Article>>();
+        private readonly string pendingFile;
+        /// <summary>Wartezeit vor dem nächsten Versuch in Millisekunden (wächst bis zum Achtfachen).</summary>
+        public int RetryDelayMs = 4000;
         /// <summary>
-        /// Meldet (aus dem Hintergrund-Thread), dass eine Änderung den Server nicht erreicht hat.
-        /// Der Cache wurde dann, wenn möglich, wieder auf den Stand des Servers gebracht.
+        /// Meldungen aus dem Hintergrund-Thread: Server nicht erreichbar (Änderungen warten),
+        /// Änderungen nachgeholt, oder eine Änderung wurde vom Server abgelehnt und nicht ausgeführt.
         /// </summary>
-        public event Action<string> WriteFailed;
+        public event Action<string> Notice;
+        /// <summary>Anzahl der Änderungen, die noch nicht beim Server angekommen sind.</summary>
+        public int PendingCount { get { lock (queue) { return queue.Count; } } }
+        /// <summary>Wahr, solange Änderungen warten, weil der Server nicht erreichbar ist.</summary>
+        public bool IsWaiting { get { return waiting; } }
         /// <summary>Je Feed: Mitteilungen eingeschaltet (wird beim Bearbeiten unverändert zurückgeschickt).</summary>
         public readonly Dictionary<string, bool> Notify = new Dictionary<string, bool>(StringComparer.Ordinal);
 
-        public ApiStore(ApiClient api, Config cfg) : base(null, cfg) { this.api = api; }
+        public ApiStore(ApiClient api, Config cfg) : base(null, cfg)
+        {
+            this.api = api;
+            pendingFile = System.IO.Path.Combine(Log.Dir, "feedy_ausstehend.json");
+            LoadPending();
+        }
+
+        /// <summary>Beendet den Hintergrund-Thread (ausstehende Änderungen bleiben in der Datei).</summary>
+        public void Stop() { stopped = true; wake.Set(); }
 
         public override int UndoDepth { get { lock (gate) { return localUndo.Count; } } }
 
-        private void Enqueue(Func<bool> op)
+        private void Say(string message)
         {
-            lock (queue)
+            Action<string> h = Notice;
+            if (h == null) return;
+            try { h(message); } catch (Exception) { }
+        }
+
+        /// <summary>Ausstehende Änderungen sichern. Enthält nur Artikel-IDs, keine Zugangsdaten. Aufrufer hält die Sperre.</summary>
+        private void SavePending()
+        {
+            try
             {
-                queue.Enqueue(op);
-                busy = true;
-                if (worker == null)
+                if (queue.Count == 0) { if (System.IO.File.Exists(pendingFile)) System.IO.File.Delete(pendingFile); return; }
+                List<object> list = new List<object>();
+                foreach (PendingOp op in queue) list.Add(ApiClient.Obj("path", op.Path, "body", op.Body, "label", op.Label));
+                string tmp = pendingFile + ".tmp";
+                System.IO.File.WriteAllText(tmp, Json.Write(list, true), new UTF8Encoding(false));
+                if (System.IO.File.Exists(pendingFile)) System.IO.File.Delete(pendingFile);
+                System.IO.File.Move(tmp, pendingFile);
+            }
+            catch (Exception ex) { Log.Error("Ausstehende Änderungen konnten nicht gesichert werden: " + ex.Message); }
+        }
+
+        private void LoadPending()
+        {
+            try
+            {
+                if (!System.IO.File.Exists(pendingFile)) return;
+                List<object> list = Json.Parse(System.IO.File.ReadAllText(pendingFile, Encoding.UTF8)) as List<object>;
+                if (list == null) return;
+                lock (queue)
                 {
-                    worker = new System.Threading.Thread(Work);
-                    worker.IsBackground = true;
-                    worker.Name = "Feedy-API";
-                    worker.Start();
+                    foreach (object o in list)
+                    {
+                        Dictionary<string, object> m = o as Dictionary<string, object>;
+                        PendingOp op = new PendingOp();
+                        op.Path = Json.Str(m, "path"); op.Body = Json.Str(m, "body"); op.Label = Json.Str(m, "label");
+                        // nur die bekannten Aufrufe zulassen (die Datei könnte verändert worden sein)
+                        if (op.Path == "/articles/flag" || op.Path == "/articles/delete" || op.Path == "/articles/undo") queue.Add(op);
+                    }
+                    if (queue.Count > 0) StartWorker();
                 }
+            }
+            catch (Exception ex) { Log.Error("Ausstehende Änderungen konnten nicht gelesen werden: " + ex.Message); }
+        }
+
+        private void StartWorker()
+        {
+            busy = true;
+            if (worker == null)
+            {
+                worker = new System.Threading.Thread(Work);
+                worker.IsBackground = true;
+                worker.Name = "Feedy-API";
+                worker.Start();
             }
             wake.Set();
         }
 
+        private void Enqueue(string path, Dictionary<string, object> body, string label)
+        {
+            PendingOp op = new PendingOp();
+            op.Path = path; op.Body = Json.Write(body, false); op.Label = label;
+            lock (queue)
+            {
+                queue.Add(op);
+                SavePending();
+                StartWorker();
+            }
+        }
+
         private void Work()
         {
-            while (true)
+            int delay = RetryDelayMs;
+            while (!stopped)
             {
-                Func<bool> op = null;
-                bool failed = false;
+                PendingOp op = null;
+                string[] refused = null;
                 lock (queue)
                 {
-                    if (queue.Count > 0) op = queue.Dequeue();
-                    else if (anyFailed) { failed = true; anyFailed = false; }
+                    if (queue.Count > 0) op = queue[0];
+                    else if (rejected.Count > 0) { refused = rejected.ToArray(); rejected.Clear(); }
                     else { busy = false; System.Threading.Monitor.PulseAll(queue); }
                 }
                 if (op != null)
                 {
-                    bool ok;
-                    try { ok = op(); } catch (Exception ex) { ok = false; Log.Error("API-Änderung: " + ex.Message); }
-                    if (!ok) lock (queue) { anyFailed = true; }
+                    ApiResult r;
+                    try { r = api.Send("POST", op.Path, op.Body, null, 30); }
+                    catch (Exception ex) { r = new ApiResult(); Log.Error("API-Änderung: " + ex.Message); }
+                    bool refusedByServer = r.Status == 400 || r.Status == 404 || r.Status == 409 || r.Status == 413 || r.Status == 422;
+                    if (r.Ok || refusedByServer)
+                    {
+                        lock (queue)
+                        {
+                            if (queue.Count > 0 && queue[0] == op) queue.RemoveAt(0);
+                            SavePending();
+                            if (!r.Ok) rejected.Add(op.Label);
+                            if (waiting && queue.Count == 0)
+                            {
+                                waiting = false;
+                                System.Threading.Monitor.PulseAll(queue);
+                            }
+                            else if (waiting) continue;
+                            else { delay = RetryDelayMs; continue; }
+                        }
+                        delay = RetryDelayMs;
+                        Say("Der Feedy-Server ist wieder erreichbar. Alle ausstehenden Änderungen wurden nachgeholt.");
+                        continue;
+                    }
+                    // Nicht erreichbar, Serverfehler oder Schlüssel abgelehnt: nichts verwerfen, später erneut versuchen
+                    if (!waiting)
+                    {
+                        waiting = true;
+                        int n;
+                        lock (queue) { n = queue.Count; System.Threading.Monitor.PulseAll(queue); }
+                        Say((api.LastError ?? "Der Feedy-Server ist nicht erreichbar.") + " "
+                            + (n == 1 ? "1 Änderung wartet und wird nachgeholt" : n.ToString(CultureInfo.InvariantCulture) + " Änderungen warten und werden nachgeholt")
+                            + ", sobald er wieder erreichbar ist. Noch nicht ausgeführt: " + op.Label + ".");
+                    }
+                    wake.WaitOne(delay);
+                    delay = Math.Min(delay * 2, RetryDelayMs * 8);
                     continue;
                 }
-                if (failed)
+                if (refused != null)
                 {
-                    // Der Server hat den Stand nicht übernommen: Cache wieder an den Server angleichen.
+                    // Der Server hat etwas abgelehnt: Cache wieder an den Server angleichen und sagen, was nicht ausgeführt wurde.
                     etag = null;
                     bool reloaded = false;
                     try { reloaded = ReloadCore(); } catch (Exception) { }
-                    Action<string> h = WriteFailed;
-                    if (h != null)
-                    {
-                        try
-                        {
-                            h(reloaded
-                                ? "Eine Änderung konnte nicht gespeichert werden. Die Liste zeigt wieder den Stand des Servers."
-                                : "Eine Änderung konnte nicht gespeichert werden: " + (api.LastError ?? "Der Feedy-Server ist nicht erreichbar."));
-                        }
-                        catch (Exception) { }
-                    }
+                    Say("Nicht ausgeführt: " + string.Join("; ", refused) + ". Der Server hat die Änderung abgelehnt."
+                        + (reloaded ? " Die Liste zeigt wieder den Stand des Servers." : ""));
                     continue;
                 }
                 wake.WaitOne();
             }
         }
 
-        /// <summary>Wartet, bis alle Änderungen beim Server angekommen sind. Liefert false bei Zeitüberschreitung.</summary>
+        /// <summary>
+        /// Wartet, bis alle Änderungen beim Server angekommen sind. Liefert false bei Zeitüberschreitung
+        /// und sofort, wenn der Server gerade nicht erreichbar ist (dann warten die Änderungen weiter).
+        /// </summary>
         public bool Flush(int timeoutMs)
         {
             if (System.Threading.Thread.CurrentThread == worker) return true;
@@ -242,6 +349,7 @@ namespace Feedy
             {
                 while (busy)
                 {
+                    if (waiting) return false;
                     int left = (int)(end - DateTime.UtcNow).TotalMilliseconds;
                     if (left <= 0) return false;
                     System.Threading.Monitor.Wait(queue, left);
@@ -249,6 +357,10 @@ namespace Feedy
             }
             return true;
         }
+
+        /// <summary>Sofort erneut versuchen (z. B. bei F5), statt die Wartezeit abzuwarten.</summary>
+        public void RetryNow() { wake.Set(); }
+
         public override bool IsStale { get { return !Loaded; } }
         public override bool Migrate() { return true; }
         public override int AddArticles(IList<Article> items) { return 0; } // neue Artikel holt der Server
@@ -256,7 +368,8 @@ namespace Feedy
 
         public override bool CheckStale()
         {
-            Flush(15000); // erst eigene Änderungen abliefern, sonst sähe der Vergleich einen alten Stand
+            // erst eigene Änderungen abliefern, sonst sähe der Vergleich einen alten Stand
+            if (!Flush(15000)) return false;
             ApiResult r = api.Send("GET", "/articles?full=1", null, etag, 60);
             if (r.Status == 304) return false;
             if (!r.Ok) return false; // nicht feststellbar
@@ -266,7 +379,9 @@ namespace Feedy
 
         public override bool Reload()
         {
-            Flush(15000);
+            RetryNow();
+            // Solange eigene Änderungen noch nicht angekommen sind, würde der Stand des Servers sie überdecken.
+            if (!Flush(15000)) return false;
             return ReloadCore();
         }
 
@@ -343,9 +458,18 @@ namespace Feedy
             return l;
         }
 
+        private static string FlagLabel(string flag, bool value, int n)
+        {
+            string what = flag == "read" ? (value ? "als gelesen markieren" : "als ungelesen markieren")
+                : flag == "archived" ? (value ? "ins Archiv verschieben" : "aus dem Archiv holen")
+                : (value ? "auf die Leseliste setzen" : "von der Leseliste nehmen");
+            return (n == 1 ? "1 Artikel " : n.ToString(CultureInfo.InvariantCulture) + " Artikel ") + what;
+        }
+
         public override int SetFlag(IList<string> ids, string flag, bool? value)
         {
-            List<object> send = new List<object>();
+            // Immer den Zielwert senden, nie "umschalten": so darf ein Aufruf gefahrlos wiederholt werden.
+            List<object> on = new List<object>(), off = new List<object>();
             lock (gate)
             {
                 foreach (string id in ids)
@@ -356,14 +480,12 @@ namespace Feedy
                     bool nv = value.HasValue ? value.Value : !cur;
                     if (nv == cur) continue;
                     PutFlag(a, flag, nv); // sofort sichtbar
-                    send.Add(a.Id);
+                    (nv ? on : off).Add(a.Id);
                 }
             }
-            if (send.Count == 0) return 0;
-            Dictionary<string, object> body = ApiClient.Obj("ids", send, "flag", flag);
-            if (value.HasValue) body["value"] = value.Value;
-            Enqueue(delegate { return api.Post("/articles/flag", body).Ok; });
-            return send.Count;
+            if (on.Count > 0) Enqueue("/articles/flag", ApiClient.Obj("ids", on, "flag", flag, "value", true), FlagLabel(flag, true, on.Count));
+            if (off.Count > 0) Enqueue("/articles/flag", ApiClient.Obj("ids", off, "flag", flag, "value", false), FlagLabel(flag, false, off.Count));
+            return on.Count + off.Count;
         }
 
         public override int Delete(IList<string> ids)
@@ -386,13 +508,15 @@ namespace Feedy
                 localUndo.Add(batch);
                 if (localUndo.Count > MaxUndo) localUndo.RemoveAt(0);
             }
-            Enqueue(delegate { return api.Post("/articles/delete", ApiClient.Obj("ids", send)).Ok; });
+            Enqueue("/articles/delete", ApiClient.Obj("ids", send),
+                batch.Count == 1 ? "Löschen von 1 Artikel" : "Löschen von " + batch.Count.ToString(CultureInfo.InvariantCulture) + " Artikeln");
             return batch.Count;
         }
 
         public override int UndoDelete()
         {
             List<Article> batch;
+            List<object> send = new List<object>();
             lock (gate)
             {
                 if (localUndo.Count == 0) return 0;
@@ -402,14 +526,12 @@ namespace Feedy
                 {
                     articles[a.Id] = a;
                     deleted.Remove(a.Hash.ToLowerInvariant());
+                    send.Add(a.Id);
                 }
             }
-            Enqueue(delegate
-            {
-                bool ok = api.Post("/articles/undo", null).Ok;
-                etag = null; // beim nächsten Vergleich sicherheitshalber den Stand des Servers holen
-                return ok;
-            });
+            // Mit IDs: der Server stellt genau dieses Löschen wieder her, auch wenn der Aufruf wiederholt wird.
+            Enqueue("/articles/undo", ApiClient.Obj("ids", send),
+                batch.Count == 1 ? "Wiederherstellen von 1 Artikel" : "Wiederherstellen von " + batch.Count.ToString(CultureInfo.InvariantCulture) + " Artikeln");
             return batch.Count;
         }
     }

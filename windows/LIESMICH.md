@@ -41,9 +41,13 @@ Im API-Betrieb liegt die Feed-Liste auf dem Server. Hinzufügen, Bearbeiten und 
 wirken dort und gelten damit auch für die Web-App. Die Bedienung ist in beiden Betriebsarten gleich.
 Gelesen wird wie immer aus dem Zwischenspeicher im Arbeitsspeicher. Änderungen (gelesen, Archiv,
 Leseliste, Löschen, Rückgängig) sind sofort in der Liste sichtbar und gehen im Hintergrund der Reihe
-nach an den Server; auch bei langsamer Verbindung wartet die Bedienung nicht. Kommt eine Änderung
-nicht an, meldet Feedy das und zeigt wieder den Stand des Servers. Beim Beenden werden ausstehende
-Änderungen noch abgeliefert.
+nach an den Server; auch bei langsamer Verbindung wartet die Bedienung nicht. 
+
+Ist der Server nicht erreichbar, sagt Feedy das einmal an und nennt, was noch nicht ausgeführt ist.
+Die Änderungen bleiben in der Liste sichtbar, warten in einer Warteschlange und werden von selbst
+nachgeholt, sobald der Server wieder antwortet; auch das wird angesagt. Die Warteschlange übersteht
+ein Beenden und einen Neustart (Datei `feedy_ausstehend.json`, enthält nur Artikel-IDs). Lehnt der
+Server eine Änderung ab, nennt Feedy sie als „nicht ausgeführt“ und zeigt wieder den Stand des Servers.
 
 Eine unverschlüsselte Adresse (`http://`) nimmt Feedy nur für den eigenen Rechner an, sonst nur mit
 `"Api_AllowHttp": true`.

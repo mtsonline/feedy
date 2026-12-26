@@ -702,14 +702,29 @@ func (s *Store) Delete(ids []string) (int, error) {
 	return len(batch), nil
 }
 
-// UndoDelete brings back the articles of the last Delete; 0 when there is nothing to undo.
-func (s *Store) UndoDelete() ([]string, error) {
+// UndoDelete brings back the articles of the last Delete; nil when there is nothing to undo.
+// With ids it brings back exactly the Delete that removed these articles (and does nothing when
+// that was undone already), so a program may safely repeat the call after a lost answer.
+func (s *Store) UndoDelete(ids ...string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.undo) == 0 {
+	at := len(s.undo) - 1
+	if len(ids) > 0 {
+		for at >= 0 {
+			found := false
+			for _, a := range s.undo[at] {
+				found = found || a.ID == ids[0]
+			}
+			if found {
+				break
+			}
+			at--
+		}
+	}
+	if at < 0 {
 		return nil, nil
 	}
-	batch := s.undo[len(s.undo)-1]
+	batch := s.undo[at]
 	cmds := make([][]string, len(batch))
 	for i, a := range batch {
 		cmds[i] = []string{"ZREM", DeletedKey, a.Hash()}
@@ -718,19 +733,19 @@ func (s *Store) UndoDelete() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, len(batch))
+	restored := make([]string, len(batch))
 	for i, a := range batch {
 		delete(s.deleted, strings.ToLower(a.Hash()))
 		if n, ok := r[i].(int64); ok {
 			s.deletedCard -= n
 		}
-		ids[i] = a.ID
+		restored[i] = a.ID
 	}
 	if _, err := s.add(batch); err != nil {
 		return nil, err
 	}
-	s.undo = s.undo[:len(s.undo)-1]
-	return ids, nil
+	s.undo = append(s.undo[:at:at], s.undo[at+1:]...)
+	return restored, nil
 }
 
 // CanUndo tells whether a Delete can be undone.

@@ -927,7 +927,16 @@ func (s *Server) hUndo(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	restored, err := st.UndoDelete()
+	// optional {"ids": […]}: undo exactly the delete of these articles (safe to repeat)
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if r.ContentLength != 0 {
+		if err := readJSON(r, &in, 1<<20); err != nil {
+			return err
+		}
+	}
+	restored, err := st.UndoDelete(in.IDs...)
 	if err != nil {
 		return err
 	}
