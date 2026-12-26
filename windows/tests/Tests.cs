@@ -1134,19 +1134,44 @@ namespace Feedy.Tests
                 T.Eq(1, app.Store.SetFlag(new string[] { v[0].Id }, "read", true), "gelesen");
                 T.Eq(1, app.Store.SetFlag(new string[] { v[1].Id }, "archived", null), "Archiv umschalten");
                 T.Eq(0, app.Store.SetFlag(new string[] { v[0].Id }, "read", true), "keine Änderung = 0, kein Aufruf");
+                T.True(app.Store.Find(v[0].Id).Read && app.Store.Find(v[1].Id).Archived, "Änderung ist sofort im Cache sichtbar");
+                T.True(((ApiStore)app.Store).Flush(10000), "Änderungen sind beim Server angekommen");
                 App other = App.Create(cfg); // zweites Gerät
                 T.True(other.Store.Reload(), "zweites Gerät lädt");
                 T.True(other.Store.Find(v[0].Id).Read && other.Store.Find(v[1].Id).Archived, "Änderungen sind auf dem Server");
                 T.Eq(1, other.Store.SetFlag(new string[] { v[2].Id }, "marked", true), "zweites Gerät ändert");
+                T.True(((ApiStore)other.Store).Flush(10000), "abgeliefert");
                 T.True(app.Store.CheckStale(), "Änderung des anderen Geräts wird erkannt");
                 T.True(app.Store.Reload() && app.Store.Find(v[2].Id).Marked, "und übernommen");
 
                 T.Eq(1, app.Store.Delete(new string[] { v[0].Id }), "löschen");
-                T.True(app.Store.Find(v[0].Id) == null && app.Store.UndoDepth == 1, "weg, Rückgängig möglich");
+                T.True(app.Store.Find(v[0].Id) == null && app.Store.UndoDepth == 1, "sofort weg, Rückgängig möglich");
                 T.Eq(0, RunSync(app.Sync, true).NewArticles, "gelöschter Artikel kommt nicht zurück");
                 T.Eq(1, app.Store.UndoDelete(), "rückgängig");
                 T.True(app.Store.Find(v[0].Id) != null && app.Store.Find(v[0].Id).Read, "wieder da, Status erhalten");
                 T.Eq(0, app.Store.UndoDelete(), "nichts mehr rückgängig zu machen");
+                App third = App.Create(cfg);
+                T.True(app.Store.Reload() && third.Store.Reload(), "Stand vom Server");
+                T.True(third.Store.Find(v[0].Id) != null && third.Store.Find(v[0].Id).Read, "Rückgängig ist auf dem Server angekommen");
+
+                // 200 Änderungen kehren sofort zurück, obwohl jede ein Aufruf beim Server ist
+                Stopwatch sw = Stopwatch.StartNew();
+                for (int i = 0; i < 100; i++) { app.Store.SetFlag(new string[] { v[2].Id }, "read", true); app.Store.SetFlag(new string[] { v[2].Id }, "read", false); }
+                long immediate = sw.ElapsedMilliseconds;
+                T.True(immediate < 300, "200 Änderungen blockieren die Oberfläche nicht (" + immediate + " ms)");
+                T.True(((ApiStore)app.Store).Flush(60000), "alle 200 der Reihe nach abgeliefert");
+                T.True(third.Store.Reload() && !third.Store.Find(v[2].Id).Read, "Endstand auf dem Server stimmt (Reihenfolge eingehalten)");
+
+                // Server fällt aus: die Änderung ist sofort sichtbar, wird dann gemeldet und der Cache angeglichen
+                string reported = null;
+                ((ApiStore)app.Store).WriteFailed += delegate(string msg) { reported = msg; };
+                app.Api.SimulateOffline = true;
+                T.Eq(1, app.Store.SetFlag(new string[] { v[2].Id }, "read", true), "Änderung wird angenommen");
+                Stopwatch wait = Stopwatch.StartNew();
+                while (reported == null && wait.ElapsedMilliseconds < 5000) Thread.Sleep(20);
+                T.Contains(reported, "konnte nicht gespeichert werden", "Fehlschlag wird gemeldet");
+                app.Api.SimulateOffline = false;
+                T.True(app.Store.Reload() && !app.Store.Find(v[2].Id).Read, "nach dem Ausfall gilt wieder der Stand des Servers");
 
                 LoadedBody b = app.Loader.GetAsync(app.Store.Find(v[0].Id)).Result;
                 T.True(b.FullText, "Volltext");

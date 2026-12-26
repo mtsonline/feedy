@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Feedy RSS Reader")]
 [assembly: AssemblyProduct("Feedy")]
-[assembly: AssemblyVersion("12.1.0.0")]
-[assembly: AssemblyFileVersion("12.1.0.0")]
+[assembly: AssemblyVersion("12.1.1.0")]
+[assembly: AssemblyFileVersion("12.1.1.0")]
 // Sorgt dafür, dass die neueren Barrierefreiheits-Funktionen von Windows Forms aktiv sind.
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
@@ -66,6 +66,8 @@ namespace Feedy
         public void Dispose()
         {
             try { if (Redis != null) Redis.Dispose(); } catch (Exception) { }
+            // Beim Beenden noch ausstehende Änderungen abliefern (höchstens 5 Sekunden)
+            try { ApiStore st = Store as ApiStore; if (st != null) st.Flush(5000); } catch (Exception) { }
             try { if (Api != null) Api.Dispose(); } catch (Exception) { }
             try { if (FeedHttp != null) FeedHttp.Dispose(); } catch (Exception) { }
             try { if (PageHttp != null) PageHttp.Dispose(); } catch (Exception) { }

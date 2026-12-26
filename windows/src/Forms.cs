@@ -1124,6 +1124,17 @@ namespace Feedy
 
             LoadContentKeys();
             BuildMenu();
+            ApiStore remote = app.Store as ApiStore;
+            if (remote != null)
+            {
+                // Kommt aus dem Hintergrund-Thread: in den Oberflächen-Thread wechseln, melden, Liste angleichen
+                remote.WriteFailed += delegate(string message)
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try { BeginInvoke((MethodInvoker)delegate { SetStatus(message, true); if (Visible && current != Content) RebuildCurrent(); }); }
+                    catch (Exception) { }
+                };
+            }
             try { tray.Icon = SystemIcons.Application; } catch (Exception) { }
             tray.Text = "Feedy RSS Reader";
             tray.ContextMenuStrip = menu;

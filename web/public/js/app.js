@@ -24,7 +24,7 @@ const store = {
   set filter(v) { localStorage.setItem('feedy-filter', v); },
 };
 
-let state = { auth: false, setup: false, redis: null, version: '' };
+let state = { auth: false, setup: false, limited: false, redis: null, version: '' };
 let feedNames = {};       // base id -> name
 let listCtx = null;       // the last article list: { route, items } for previous / next
 let focusAfter = null;    // id of the article to focus after returning to a list
@@ -440,12 +440,15 @@ async function viewSettings() {
   }
   sections.push(h('section', { class: 'card' }, h('h2', {}, t('push.title')), h('p', { class: 'muted' }, t('push.intro', { n: s.devices })), pushBox));
 
+  // With a login by API key, the key list, the Redis connection and the password are not available.
+  const ownerOnly = (title) => h('section', { class: 'card' }, h('h2', {}, title), h('p', {}, t('limited.note')));
+
   // --- redis
   const host = h('input', { type: 'text', value: s.redis.host || '', autocapitalize: 'none', spellcheck: false });
   const port = h('input', { type: 'number', value: s.redis.port || 6379, min: 1, max: 65535, inputmode: 'numeric' });
   const rpw = h('input', { type: 'password', autocomplete: 'off', placeholder: s.redis.hasPassword ? t('redis.pwKeep') : '' });
   const rstate = h('p', { role: 'status' }, s.redis.state.ok ? t('redis.ok') : (s.redis.state.configured ? t('redis.down') + (s.redis.state.error ? ' (' + s.redis.state.error + ')' : '') : t('redis.missing')));
-  sections.push(h('section', { class: 'card' }, h('h2', {}, t('redis.title')), h('p', { class: 'muted' }, t('redis.intro')),
+  sections.push(state.limited ? ownerOnly(t('redis.title')) : h('section', { class: 'card' }, h('h2', {}, t('redis.title')), h('p', { class: 'muted' }, t('redis.intro')),
     h('form', { novalidate: true, onsubmit: async (e) => {
       e.preventDefault();
       const body = { host: host.value.trim(), port: Number(port.value) };
@@ -506,7 +509,7 @@ async function viewSettings() {
     } }, t('keys.revoke')))) : [h('li', {}, h('span', { class: 'row-link muted' }, t('keys.none')))]));
   renderKeys(s.keys);
   const keyName = h('input', { type: 'text', maxlength: 60 });
-  sections.push(h('section', { class: 'card' }, h('h2', {}, t('keys.title')), h('p', { class: 'muted' }, t('keys.intro')), keyList,
+  sections.push(state.limited ? ownerOnly(t('keys.title')) : h('section', { class: 'card' }, h('h2', {}, t('keys.title')), h('p', { class: 'muted' }, t('keys.intro')), keyList,
     h('form', { novalidate: true, onsubmit: async (e) => {
       e.preventDefault();
       setFieldError(keyName, '');
@@ -528,7 +531,7 @@ async function viewSettings() {
   const oldPw = h('input', { type: 'password', autocomplete: 'current-password' });
   const newPw = h('input', { type: 'password', autocomplete: 'new-password', minlength: 10 });
   sections.push(h('section', { class: 'card' }, h('h2', {}, t('pw.title')),
-    h('form', { novalidate: true, onsubmit: async (e) => {
+    state.limited ? h('p', {}, t('limited.note')) : h('form', { novalidate: true, onsubmit: async (e) => {
       e.preventDefault();
       [oldPw, newPw].forEach(i => setFieldError(i, ''));
       try { await post('/password', { old: oldPw.value, new: newPw.value }); oldPw.value = newPw.value = ''; setStatus(t('pw.changed')); } catch (err) {

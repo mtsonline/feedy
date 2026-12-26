@@ -238,6 +238,23 @@ test('Einstellungen: Schlüssel, Export und Import, Mitteilungen je Feed', async
   const withKey = await page.request.get('/api/v1/feeds', { headers: { Authorization: 'Bearer ' + key, Cookie: '' } });
   expect(withKey.status()).toBe(200);
 
+  // opened with the key, the web app works, but keys, Redis and password are reserved for the password
+  const ctx2 = await page.context().browser().newContext({ locale: 'de-AT' });
+  const p2 = await ctx2.newPage();
+  await p2.goto('http://localhost:8093/#/settings');
+  await p2.getByLabel('Passwort').fill(key);
+  await p2.getByRole('button', { name: 'Anmelden' }).click();
+  await expect(p2.getByRole('heading', { level: 1, name: 'Einstellungen' })).toBeFocused();
+  await expect(p2.getByText('Du bist mit einem API-Schlüssel angemeldet.')).toHaveCount(3);
+  await expect(p2.getByLabel('Host')).toHaveCount(0);
+  await expect(p2.getByRole('button', { name: 'Schlüssel anlegen' })).toHaveCount(0);
+  await expect(p2.getByRole('button', { name: 'Passwort ändern' })).toHaveCount(0);
+  await expect(p2.getByRole('group', { name: 'Mitteilungen für diese Feeds' })).toBeVisible();
+  await axe(p2, 'settings with key login');
+  const refused = await p2.request.post('http://localhost:8093/api/v1/keys', { headers: { 'X-Requested-With': 'feedy' }, data: { name: 'noch einer' } });
+  expect(refused.status()).toBe(403);
+  await ctx2.close();
+
   // configuration export in the format of the Windows version, without secrets
   const cfg = await (await page.request.get('/api/v1/config')).json();
   expect(cfg.Feeds.heise).toEqual({ name: 'heise online', url: SITE + '/heise.xml', notify: true });

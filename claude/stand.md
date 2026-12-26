@@ -14,6 +14,12 @@ Stand: 27.12.2026
   Export und Import der Konfiguration (Format der Windows-Version) und OPML verbinden beide.
 - **Windows-Version mit zwei Betriebsarten:** direkt Redis oder `"Mode": "api"` über den Server
   (`ApiStore` ersetzt `Store`, gleiche Oberfläche). Im API-Betrieb liegt die Feed-Liste auf dem Server.
+- **Windows im API-Betrieb:** Änderungen wirken sofort im Cache und gehen im Hintergrund der Reihe nach
+  an den Server (`ApiStore`, Warteschlange). Schlägt eine fehl, wird das gemeldet und der Cache an den
+  Server angeglichen.
+- **Rechte der API-Schlüssel:** Schlüssel anlegen und widerrufen, Redis-Verbindung und Passwort ändern
+  geht nur nach Anmeldung mit dem Passwort (`owner`-Routen), nie mit einem Schlüssel, auch nicht in
+  einer damit geöffneten Web-App. Widerrufen meldet die damit geöffneten Browser ab.
 - **Go ohne fremde Abhängigkeiten**, Oberfläche ohne Framework (Vorlage: Tickytally).
 - **Windows-Version:** C#-5-kompatibel, gebaut mit dem in Windows enthaltenen `csc.exe`.
 - **Bilder** sind in beiden Versionen standardmäßig aus.
@@ -31,8 +37,6 @@ Stand: 27.12.2026
 
 ## Offen
 
-- Windows im API-Betrieb: Aktionen laufen synchron über den Server. Bei langsamer Leitung wäre
-  „sofort anzeigen, im Hintergrund senden“ flüssiger (noch nicht gebaut).
 - Mit NVDA unter Windows und mit TalkBack/VoiceOver am Handy prüfen (nur am echten Gerät möglich).
 - Mitteilungen an echten Geräten prüfen (Push-Dienste der Browser sind in den Tests ersetzt).
 

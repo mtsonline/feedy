@@ -28,6 +28,9 @@ Repositorys (GitHub Security Advisories).
   einen eigenen Header und die eigene Herkunft (Schutz vor CSRF).
 - Höchstens 5 Fehlversuche in 5 Minuten pro Adresse bei Anmeldung, Einrichtung und Passwortwechsel.
 - Das erste Passwort lässt sich nur mit dem Einrichtungscode setzen.
+- API-Schlüssel haben weniger Rechte als das Passwort: Sie können keine Schlüssel anlegen oder
+  widerrufen und weder die Redis-Verbindung noch das Passwort ändern. Ein entwendeter Schlüssel lässt
+  sich deshalb vollständig durch Widerrufen entwerten; damit geöffnete Browser werden dabei abgemeldet.
 - Mitteilungen gehen nur an die Push-Dienste der Browser (feste Liste von Hosts).
 - Der Container läuft als Nicht-root, ohne Shell, mit schreibgeschütztem Dateisystem und ohne Capabilities.
 

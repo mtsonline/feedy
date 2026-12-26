@@ -62,10 +62,18 @@ namespace Feedy
 
         public bool IsDown { get { return LastError != null; } }
 
+        /// <summary>Nur für Tests: tut so, als wäre der Server nicht erreichbar.</summary>
+        public volatile bool SimulateOffline;
+
         /// <summary>Ein Aufruf, synchron. Wirft nie; bei Verbindungsfehlern ist Status 0.</summary>
         public ApiResult Send(string method, string path, object body, string etag, int timeoutSeconds)
         {
             ApiResult r = new ApiResult();
+            if (SimulateOffline)
+            {
+                LastError = "Der Feedy-Server ist nicht erreichbar (Test).";
+                return r;
+            }
             try
             {
                 // Task.Run: nie im Kontext des Oberflächen-Threads warten (sonst Verklemmung)
@@ -147,13 +155,100 @@ namespace Feedy
         private string etag;
         private string pendingBody;
         private string pendingEtag;
-        private int undoDepth;
+        // Änderungen wirken sofort im Arbeitsspeicher und gehen der Reihe nach im Hintergrund an den Server.
+        private readonly Queue<Func<bool>> queue = new Queue<Func<bool>>();
+        private readonly System.Threading.AutoResetEvent wake = new System.Threading.AutoResetEvent(false);
+        private System.Threading.Thread worker;
+        private bool busy;
+        private bool anyFailed;
+        private readonly List<List<Article>> localUndo = new List<List<Article>>();
+        /// <summary>
+        /// Meldet (aus dem Hintergrund-Thread), dass eine Änderung den Server nicht erreicht hat.
+        /// Der Cache wurde dann, wenn möglich, wieder auf den Stand des Servers gebracht.
+        /// </summary>
+        public event Action<string> WriteFailed;
         /// <summary>Je Feed: Mitteilungen eingeschaltet (wird beim Bearbeiten unverändert zurückgeschickt).</summary>
         public readonly Dictionary<string, bool> Notify = new Dictionary<string, bool>(StringComparer.Ordinal);
 
         public ApiStore(ApiClient api, Config cfg) : base(null, cfg) { this.api = api; }
 
-        public override int UndoDepth { get { return undoDepth; } }
+        public override int UndoDepth { get { lock (gate) { return localUndo.Count; } } }
+
+        private void Enqueue(Func<bool> op)
+        {
+            lock (queue)
+            {
+                queue.Enqueue(op);
+                busy = true;
+                if (worker == null)
+                {
+                    worker = new System.Threading.Thread(Work);
+                    worker.IsBackground = true;
+                    worker.Name = "Feedy-API";
+                    worker.Start();
+                }
+            }
+            wake.Set();
+        }
+
+        private void Work()
+        {
+            while (true)
+            {
+                Func<bool> op = null;
+                bool failed = false;
+                lock (queue)
+                {
+                    if (queue.Count > 0) op = queue.Dequeue();
+                    else if (anyFailed) { failed = true; anyFailed = false; }
+                    else { busy = false; System.Threading.Monitor.PulseAll(queue); }
+                }
+                if (op != null)
+                {
+                    bool ok;
+                    try { ok = op(); } catch (Exception ex) { ok = false; Log.Error("API-Änderung: " + ex.Message); }
+                    if (!ok) lock (queue) { anyFailed = true; }
+                    continue;
+                }
+                if (failed)
+                {
+                    // Der Server hat den Stand nicht übernommen: Cache wieder an den Server angleichen.
+                    etag = null;
+                    bool reloaded = false;
+                    try { reloaded = ReloadCore(); } catch (Exception) { }
+                    Action<string> h = WriteFailed;
+                    if (h != null)
+                    {
+                        try
+                        {
+                            h(reloaded
+                                ? "Eine Änderung konnte nicht gespeichert werden. Die Liste zeigt wieder den Stand des Servers."
+                                : "Eine Änderung konnte nicht gespeichert werden: " + (api.LastError ?? "Der Feedy-Server ist nicht erreichbar."));
+                        }
+                        catch (Exception) { }
+                    }
+                    continue;
+                }
+                wake.WaitOne();
+            }
+        }
+
+        /// <summary>Wartet, bis alle Änderungen beim Server angekommen sind. Liefert false bei Zeitüberschreitung.</summary>
+        public bool Flush(int timeoutMs)
+        {
+            if (System.Threading.Thread.CurrentThread == worker) return true;
+            DateTime end = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            lock (queue)
+            {
+                while (busy)
+                {
+                    int left = (int)(end - DateTime.UtcNow).TotalMilliseconds;
+                    if (left <= 0) return false;
+                    System.Threading.Monitor.Wait(queue, left);
+                }
+            }
+            return true;
+        }
         public override bool IsStale { get { return !Loaded; } }
         public override bool Migrate() { return true; }
         public override int AddArticles(IList<Article> items) { return 0; } // neue Artikel holt der Server
@@ -161,6 +256,7 @@ namespace Feedy
 
         public override bool CheckStale()
         {
+            Flush(15000); // erst eigene Änderungen abliefern, sonst sähe der Vergleich einen alten Stand
             ApiResult r = api.Send("GET", "/articles?full=1", null, etag, 60);
             if (r.Status == 304) return false;
             if (!r.Ok) return false; // nicht feststellbar
@@ -169,6 +265,12 @@ namespace Feedy
         }
 
         public override bool Reload()
+        {
+            Flush(15000);
+            return ReloadCore();
+        }
+
+        private bool ReloadCore()
         {
             ApiResult fr = api.Get("/feeds");
             if (!fr.Ok || fr.Json == null) return false;
@@ -243,7 +345,7 @@ namespace Feedy
 
         public override int SetFlag(IList<string> ids, string flag, bool? value)
         {
-            List<Article> affected = new List<Article>();
+            List<object> send = new List<object>();
             lock (gate)
             {
                 foreach (string id in ids)
@@ -251,61 +353,64 @@ namespace Feedy
                     Article a;
                     if (!articles.TryGetValue(id, out a)) continue;
                     bool cur = GetFlag(a, flag);
-                    if ((value.HasValue ? value.Value : !cur) != cur) affected.Add(a);
+                    bool nv = value.HasValue ? value.Value : !cur;
+                    if (nv == cur) continue;
+                    PutFlag(a, flag, nv); // sofort sichtbar
+                    send.Add(a.Id);
                 }
             }
-            if (affected.Count == 0) return 0;
-            List<string> send = new List<string>();
-            foreach (Article a in affected) send.Add(a.Id);
-            Dictionary<string, object> body = ApiClient.Obj("ids", IdList(send), "flag", flag);
+            if (send.Count == 0) return 0;
+            Dictionary<string, object> body = ApiClient.Obj("ids", send, "flag", flag);
             if (value.HasValue) body["value"] = value.Value;
-            if (!api.Post("/articles/flag", body).Ok) return -1;
-            lock (gate)
-            {
-                foreach (Article a in affected) PutFlag(a, flag, value.HasValue ? value.Value : !GetFlag(a, flag));
-            }
-            return affected.Count;
+            Enqueue(delegate { return api.Post("/articles/flag", body).Ok; });
+            return send.Count;
         }
 
         public override int Delete(IList<string> ids)
         {
             List<Article> batch = new List<Article>();
+            List<object> send = new List<object>();
             HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
             lock (gate)
             {
                 foreach (string id in ids)
                 {
                     Article a;
-                    if (seen.Add(id) && articles.TryGetValue(id, out a)) batch.Add(a);
-                }
-            }
-            if (batch.Count == 0) return 0;
-            List<string> send = new List<string>();
-            foreach (Article a in batch) send.Add(a.Id);
-            if (!api.Post("/articles/delete", ApiClient.Obj("ids", IdList(send))).Ok) return -1;
-            lock (gate)
-            {
-                foreach (Article a in batch)
-                {
+                    if (!seen.Add(id) || !articles.TryGetValue(id, out a)) continue;
+                    batch.Add(a);
+                    send.Add(a.Id);
                     articles.Remove(a.Id);
                     deleted.Add(a.Hash.ToLowerInvariant());
                 }
-                undoDepth = Math.Min(undoDepth + 1, MaxUndo);
+                if (batch.Count == 0) return 0;
+                localUndo.Add(batch);
+                if (localUndo.Count > MaxUndo) localUndo.RemoveAt(0);
             }
+            Enqueue(delegate { return api.Post("/articles/delete", ApiClient.Obj("ids", send)).Ok; });
             return batch.Count;
         }
 
         public override int UndoDelete()
         {
-            ApiResult r = api.Post("/articles/undo", null);
-            if (!r.Ok || r.Json == null) return -1;
-            object o;
-            List<object> restored = r.Json.TryGetValue("restored", out o) ? o as List<object> : null;
-            int n = restored != null ? restored.Count : 0;
-            if (n == 0) { undoDepth = 0; return 0; }
-            if (undoDepth > 0) undoDepth--;
-            if (!Reload()) return -1;
-            return n;
+            List<Article> batch;
+            lock (gate)
+            {
+                if (localUndo.Count == 0) return 0;
+                batch = localUndo[localUndo.Count - 1];
+                localUndo.RemoveAt(localUndo.Count - 1);
+                foreach (Article a in batch)
+                {
+                    articles[a.Id] = a;
+                    deleted.Remove(a.Hash.ToLowerInvariant());
+                }
+            }
+            Enqueue(delegate
+            {
+                bool ok = api.Post("/articles/undo", null).Ok;
+                etag = null; // beim nächsten Vergleich sicherheitshalber den Stand des Servers holen
+                return ok;
+            });
+            return batch.Count;
         }
     }
 }

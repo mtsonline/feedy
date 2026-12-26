@@ -39,7 +39,11 @@ Den Schlüssel legst du in der Web-App unter Einstellungen > API-Schlüssel an, 
 
 Im API-Betrieb liegt die Feed-Liste auf dem Server. Hinzufügen, Bearbeiten und Löschen von Feeds
 wirken dort und gelten damit auch für die Web-App. Die Bedienung ist in beiden Betriebsarten gleich.
-Jede Aktion ist dann ein Aufruf beim Server; bei langsamer Verbindung reagiert Feedy entsprechend etwas später.
+Gelesen wird wie immer aus dem Zwischenspeicher im Arbeitsspeicher. Änderungen (gelesen, Archiv,
+Leseliste, Löschen, Rückgängig) sind sofort in der Liste sichtbar und gehen im Hintergrund der Reihe
+nach an den Server; auch bei langsamer Verbindung wartet die Bedienung nicht. Kommt eine Änderung
+nicht an, meldet Feedy das und zeigt wieder den Stand des Servers. Beim Beenden werden ausstehende
+Änderungen noch abgeliefert.
 
 Eine unverschlüsselte Adresse (`http://`) nimmt Feedy nur für den eigenen Rechner an, sonst nur mit
 `"Api_AllowHttp": true`.

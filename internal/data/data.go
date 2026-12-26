@@ -41,6 +41,7 @@ type APIKey struct {
 type Session struct {
 	Hash    string `json:"hash"`
 	Expires int64  `json:"expires"`
+	Key     string `json:"key,omitempty"` // id of the API key the session was opened with ("" = password)
 }
 
 // Redis is the connection to the article store.

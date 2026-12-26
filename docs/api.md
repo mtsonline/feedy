@@ -13,6 +13,13 @@ Authorization: Bearer fdy_…
 Einen Schlüssel legt man in der Web-App unter Einstellungen > API-Schlüssel an oder am Server mit
 `docker compose exec app /feedy key "Name"`. Er wird nur einmal angezeigt und lässt sich einzeln widerrufen.
 
+Ein Schlüssel darf alles, was zum Lesen und Verwalten von Feeds und Artikeln nötig ist. **Nicht** mit
+einem Schlüssel gehen: Schlüssel anlegen oder widerrufen, die Redis-Verbindung ändern, das Passwort
+ändern. Diese Aufrufe antworten mit `403` und dem Code `password_required`; sie brauchen die Anmeldung
+mit dem Passwort. Das gilt auch, wenn man die Web-App mit einem Schlüssel öffnet. So kann ein
+entwendeter Schlüssel keine weiteren Schlüssel erzeugen. Wird ein Schlüssel widerrufen, sind auch die
+damit geöffneten Browser abgemeldet.
+
 **Browser** melden sich mit `POST /login` an und bekommen ein Sitzungs-Cookie. Schreibende Aufrufe mit
 Cookie brauchen zusätzlich den Header `X-Requested-With: feedy`. Mit API-Schlüssel ist er nicht nötig.
 
@@ -27,6 +34,7 @@ Cookie brauchen zusätzlich den Header `X-Requested-With: feedy`. Mit API-Schlü
 | 400 | `bad_…` | Eingabe ungültig |
 | 401 | `unauthorized`, `bad_password` | nicht angemeldet, Schlüssel ungültig oder widerrufen |
 | 403 | `csrf` | Cookie-Aufruf ohne den Header oder von fremder Herkunft |
+| 403 | `password_required` | nur nach Anmeldung mit dem Passwort erlaubt, nicht mit API-Schlüssel |
 | 404 | `not_found` | Feed oder Artikel gibt es nicht |
 | 409 | `redis_missing`, `already_set_up` | Redis noch nicht eingerichtet; Passwort schon gesetzt |
 | 429 | `too_many` | zu viele Fehlversuche, 5 Minuten warten |
@@ -36,7 +44,7 @@ Cookie brauchen zusätzlich den Header `X-Requested-With: feedy`. Mit API-Schlü
 
 | Aufruf | Zweck |
 |---|---|
-| `GET /state` | Version, ob eingerichtet und angemeldet, Zustand von Redis (ohne Anmeldung aufrufbar) |
+| `GET /state` | Version, ob eingerichtet und angemeldet, `limited` (mit Schlüssel angemeldet), Zustand von Redis (ohne Anmeldung aufrufbar) |
 | `POST /setup` `{code, password}` | erstes Passwort setzen (nur mit Einrichtungscode) |
 | `POST /login` `{password}` | anmelden; als Passwort gilt auch ein API-Schlüssel |
 | `POST /logout`, `POST /password` `{old, new}` | abmelden; Passwort ändern (meldet andere Geräte ab) |

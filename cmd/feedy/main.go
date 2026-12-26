@@ -66,6 +66,13 @@ func command(file *data.File, args []string) int {
 				}
 			}
 			x.Keys = out
+			ses := x.Sessions[:0:0]
+			for _, se := range x.Sessions {
+				if se.Key != args[1] {
+					ses = append(ses, se)
+				}
+			}
+			x.Sessions = ses
 		})
 		return 0
 	case args[0] == "reset-password" && len(args) == 1:

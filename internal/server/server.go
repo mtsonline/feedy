@@ -196,7 +196,10 @@ func (s *Server) tooMany(ip string, record bool) bool {
 	return len(l) > 5 || (!record && len(l) >= 5)
 }
 
-// who identifies the caller: "session", "key" or "".
+// who identifies the caller: "session" (logged in with the password), "limited"
+// (a session opened with an API key), "key" (API key in the request) or "".
+// Only "session" may manage keys, the Redis connection and the password: a
+// stolen key must not be able to create further keys or to lock the owner out.
 func (s *Server) who(r *http.Request) string {
 	st := s.opt.Data.Read()
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer "+keyPrefix) {
@@ -225,6 +228,9 @@ func (s *Server) who(r *http.Request) string {
 	now := time.Now().Unix()
 	for _, se := range st.Sessions {
 		if se.Expires > now && subtle.ConstantTimeCompare([]byte(se.Hash), []byte(hash)) == 1 {
+			if se.Key != "" {
+				return "limited"
+			}
 			return "session"
 		}
 	}
@@ -246,14 +252,25 @@ func sameSite(r *http.Request) bool {
 	return true
 }
 
-func (s *Server) api(pattern string, public bool, h handler) {
+// Who may call a route.
+const (
+	anyone = iota // also without login
+	member        // logged in, or with an API key
+	owner         // logged in with the password
+)
+
+func (s *Server) api(pattern string, level int, h handler) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		who := s.who(r)
-		if !public && who == "" {
+		if level != anyone && who == "" {
 			writeErr(w, errAuth)
 			return
 		}
-		if r.Method != http.MethodGet && who != "key" && !sameSite(r) {
+		if level == owner && who != "session" {
+			writeErr(w, &apiError{http.StatusForbidden, "password_required", "err.passwordRequired"})
+			return
+		}
+		if r.Method != http.MethodGet && who != "key" && !sameSite(r) { // "key" carries no cookie, so no CSRF
 			writeErr(w, &apiError{http.StatusForbidden, "csrf", "err.internal"})
 			return
 		}
@@ -278,36 +295,36 @@ func (s *Server) needStore() (*store.Store, error) {
 }
 
 func (s *Server) routes() {
-	s.api("GET /api/v1/state", true, s.hState)
-	s.api("POST /api/v1/setup", true, s.hSetup)
-	s.api("POST /api/v1/login", true, s.hLogin)
-	s.api("POST /api/v1/logout", true, s.hLogout)
-	s.api("POST /api/v1/password", false, s.hPassword)
-	s.api("GET /api/v1/settings", false, s.hSettings)
-	s.api("PUT /api/v1/settings/redis", false, s.hSetRedis)
-	s.api("PUT /api/v1/settings/app", false, s.hSetApp)
-	s.api("POST /api/v1/keys", false, s.hKeyCreate)
-	s.api("DELETE /api/v1/keys/{id}", false, s.hKeyDelete)
-	s.api("GET /api/v1/feeds", false, s.hFeeds)
-	s.api("POST /api/v1/feeds", false, s.hFeedSave)
-	s.api("PUT /api/v1/feeds/{id}", false, s.hFeedSave)
-	s.api("DELETE /api/v1/feeds/{id}", false, s.hFeedDelete)
-	s.api("GET /api/v1/articles", false, s.hArticles)
-	s.api("GET /api/v1/articles/{id}", false, s.hArticle)
-	s.api("POST /api/v1/articles/flag", false, s.hFlag)
-	s.api("POST /api/v1/articles/delete", false, s.hDelete)
-	s.api("POST /api/v1/articles/undo", false, s.hUndo)
-	s.api("GET /api/v1/sync", false, s.hSyncStatus)
-	s.api("POST /api/v1/sync", false, s.hSync)
-	s.api("GET /api/v1/opml", false, s.hOPMLExport)
-	s.api("POST /api/v1/opml", false, s.hOPMLImport)
-	s.api("GET /api/v1/config", false, s.hConfigExport)
-	s.api("POST /api/v1/config", false, s.hConfigImport)
-	s.api("GET /api/v1/push/key", false, s.hPushKey)
-	s.api("POST /api/v1/push/subscribe", false, s.hPushSubscribe)
-	s.api("POST /api/v1/push/unsubscribe", false, s.hPushUnsubscribe)
-	s.api("POST /api/v1/push/status", false, s.hPushStatus)
-	s.api("POST /api/v1/push/test", false, s.hPushTest)
+	s.api("GET /api/v1/state", anyone, s.hState)
+	s.api("POST /api/v1/setup", anyone, s.hSetup)
+	s.api("POST /api/v1/login", anyone, s.hLogin)
+	s.api("POST /api/v1/logout", anyone, s.hLogout)
+	s.api("POST /api/v1/password", owner, s.hPassword)
+	s.api("GET /api/v1/settings", member, s.hSettings)
+	s.api("PUT /api/v1/settings/redis", owner, s.hSetRedis)
+	s.api("PUT /api/v1/settings/app", member, s.hSetApp)
+	s.api("POST /api/v1/keys", owner, s.hKeyCreate)
+	s.api("DELETE /api/v1/keys/{id}", owner, s.hKeyDelete)
+	s.api("GET /api/v1/feeds", member, s.hFeeds)
+	s.api("POST /api/v1/feeds", member, s.hFeedSave)
+	s.api("PUT /api/v1/feeds/{id}", member, s.hFeedSave)
+	s.api("DELETE /api/v1/feeds/{id}", member, s.hFeedDelete)
+	s.api("GET /api/v1/articles", member, s.hArticles)
+	s.api("GET /api/v1/articles/{id}", member, s.hArticle)
+	s.api("POST /api/v1/articles/flag", member, s.hFlag)
+	s.api("POST /api/v1/articles/delete", member, s.hDelete)
+	s.api("POST /api/v1/articles/undo", member, s.hUndo)
+	s.api("GET /api/v1/sync", member, s.hSyncStatus)
+	s.api("POST /api/v1/sync", member, s.hSync)
+	s.api("GET /api/v1/opml", member, s.hOPMLExport)
+	s.api("POST /api/v1/opml", member, s.hOPMLImport)
+	s.api("GET /api/v1/config", member, s.hConfigExport)
+	s.api("POST /api/v1/config", member, s.hConfigImport)
+	s.api("GET /api/v1/push/key", member, s.hPushKey)
+	s.api("POST /api/v1/push/subscribe", member, s.hPushSubscribe)
+	s.api("POST /api/v1/push/unsubscribe", member, s.hPushUnsubscribe)
+	s.api("POST /api/v1/push/status", member, s.hPushStatus)
+	s.api("POST /api/v1/push/test", member, s.hPushTest)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeErr(w, errNotFound) })
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	files := http.FileServerFS(s.opt.Static)
@@ -360,7 +377,8 @@ func (s *Server) redisState() map[string]any {
 
 func (s *Server) hState(w http.ResponseWriter, r *http.Request) error {
 	who := s.who(r)
-	out := map[string]any{"version": s.opt.Version, "setup": s.opt.Data.Read().PasswordHash == "", "auth": who != ""}
+	// limited: opened with an API key; keys, Redis connection and password need the password
+	out := map[string]any{"version": s.opt.Version, "setup": s.opt.Data.Read().PasswordHash == "", "auth": who != "", "limited": who == "limited" || who == "key"}
 	if who != "" {
 		if _, st, _ := s.parts(); st != nil && !st.Loaded() {
 			_ = st.Reload()
@@ -371,7 +389,7 @@ func (s *Server) hState(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, keyID string) error {
 	tok := data.Token(32)
 	now := time.Now().Unix()
 	err := s.opt.Data.Update(func(x *data.State) {
@@ -384,7 +402,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) error {
 		if len(out) >= 50 {
 			out = out[len(out)-49:]
 		}
-		x.Sessions = append(out, data.Session{Hash: data.HashToken(tok), Expires: now + sessionDays*86400})
+		x.Sessions = append(out, data.Session{Hash: data.HashToken(tok), Expires: now + sessionDays*86400, Key: keyID})
 	})
 	if err != nil {
 		return err
@@ -425,7 +443,7 @@ func (s *Server) hSetup(w http.ResponseWriter, r *http.Request) error {
 	if !set {
 		return &apiError{http.StatusConflict, "already_set_up", "err.alreadySetup"}
 	}
-	if err := s.startSession(w, r); err != nil {
+	if err := s.startSession(w, r, ""); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -442,11 +460,13 @@ func (s *Server) hLogin(w http.ResponseWriter, r *http.Request) error {
 		return &apiError{http.StatusTooManyRequests, "too_many", "err.tooMany"}
 	}
 	st := s.opt.Data.Read()
-	ok := false
-	if strings.HasPrefix(in.Password, keyPrefix) { // an API key also opens the web app
+	ok, keyID := false, ""
+	if strings.HasPrefix(in.Password, keyPrefix) { // an API key also opens the web app, with the rights of a key
 		hash := data.HashToken(in.Password)
 		for _, k := range st.Keys {
-			ok = ok || subtle.ConstantTimeCompare([]byte(k.Hash), []byte(hash)) == 1
+			if subtle.ConstantTimeCompare([]byte(k.Hash), []byte(hash)) == 1 {
+				ok, keyID = true, k.ID
+			}
 		}
 	} else {
 		ok = st.PasswordHash != "" && len(in.Password) <= 200 && data.CheckPassword(st.PasswordHash, in.Password)
@@ -456,7 +476,7 @@ func (s *Server) hLogin(w http.ResponseWriter, r *http.Request) error {
 		slog.Warn("login failed", "ip", ip)
 		return &apiError{http.StatusUnauthorized, "bad_password", "err.badPassword"}
 	}
-	if err := s.startSession(w, r); err != nil {
+	if err := s.startSession(w, r, keyID); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -501,7 +521,7 @@ func (s *Server) hPassword(w http.ResponseWriter, r *http.Request) error {
 	if err := s.opt.Data.Update(func(x *data.State) { x.PasswordHash, x.Sessions = hash, nil }); err != nil {
 		return err
 	}
-	if err := s.startSession(w, r); err != nil { // all other devices are logged out
+	if err := s.startSession(w, r, ""); err != nil { // all other devices are logged out
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -618,6 +638,14 @@ func (s *Server) hKeyDelete(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		x.Keys = out
+		// browsers that were logged in with this key are logged out as well
+		ses := x.Sessions[:0:0]
+		for _, se := range x.Sessions {
+			if se.Key != id {
+				ses = append(ses, se)
+			}
+		}
+		x.Sessions = ses
 	}))
 }
 

@@ -406,7 +406,38 @@ func TestFeedsSyncArticles(t *testing.T) {
 	if r3, _ := app.c.Do(req); r3.StatusCode != 200 {
 		t.Fatalf("after a change the list must be sent again, got %d", r3.StatusCode)
 	}
+	// a key has the rights of a key only: it cannot create or revoke keys, change the Redis connection
+	// or the password - neither in a request nor after opening the web app with it
+	web := &env{t: t, srv: e.srv, ts: e.ts, c: &http.Client{}, csrf: true}
+	jar, _ := cookiejar.New(nil)
+	web.c.Jar = jar
+	web.must("POST", "/api/v1/login", m{"password": k.Key}, nil)
+	var wst m
+	web.must("GET", "/api/v1/state", nil, &wst)
+	if wst["auth"] != true || wst["limited"] != true {
+		t.Fatalf("a login with a key must be marked as limited: %v", wst)
+	}
+	web.must("GET", "/api/v1/feeds", nil, nil)
+	for _, c := range []*env{app, web} {
+		for _, call := range [][2]string{{"POST", "/api/v1/keys"}, {"DELETE", "/api/v1/keys/" + k.ID}, {"PUT", "/api/v1/settings/redis"}, {"POST", "/api/v1/password"}} {
+			var er struct{ Error struct{ Code string } }
+			if code := c.call(call[0], call[1], m{"name": "noch einer", "host": "127.0.0.1", "port": 1, "old": "x", "new": "ein-anderes-passwort"}, &er); code != 403 || er.Error.Code != "password_required" {
+				t.Fatalf("%s %s with a key: %d %s", call[0], call[1], code, er.Error.Code)
+			}
+		}
+	}
+	if n := len(e.file.Read().Keys); n != 1 {
+		t.Fatalf("a key created a key: %d", n)
+	}
+	var est m
+	e.must("GET", "/api/v1/state", nil, &est)
+	if est["limited"] != false {
+		t.Fatalf("the password login is not limited: %v", est)
+	}
 	e.must("DELETE", "/api/v1/keys/"+k.ID, nil, nil)
+	if code := web.call("GET", "/api/v1/feeds", nil, nil); code != 401 {
+		t.Fatalf("revoking a key must log out the browsers opened with it: %d", code)
+	}
 	if code := app.call("GET", "/api/v1/feeds", nil, nil); code != 401 {
 		t.Fatalf("revoked key: %d", code)
 	}
